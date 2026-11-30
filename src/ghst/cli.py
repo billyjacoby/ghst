@@ -82,6 +82,7 @@ def _shell_init_zsh(config: GhstConfig) -> None:
         return "'" + value.replace("'", "'\\''") + "'"
 
     ui = config.ui
+    skip = " ".join(q(c) for c in ui.proactive_capture_blocklist)
     ui_settings = (
         f"typeset -gi __GHST_DELAY={int(ui.autocomplete_delay_ms)}"
         f" __GHST_DELAY_SHORT={int(ui.autocomplete_delay_short_ms)}"
@@ -93,11 +94,31 @@ def _shell_init_zsh(config: GhstConfig) -> None:
         f" __GHST_HISTORY_HOTKEY={q(ui.history_search_hotkey)}"
         f" __GHST_CHEAT_HOTKEY={q(ui.cheat_sheet_hotkey)}\n"
         f"typeset -gi __GHST_TAB_ACCEPT={int(ui.tab_behavior == 'accept')}"
+        f" __GHST_PROACTIVE={int(ui.proactive_suggestions)}\n"
+        f"typeset -ga __GHST_CAPTURE_SKIP=({skip})"
     )
+
+    # capture_output: start this shell again under the output recorder, first
+    # thing, so the rest of ghst loads only once (in the recorded shell). The
+    # recorder sets GHST_PTY_TTY to its terminal; a shell on any other
+    # terminal (tmux inside a recorded shell, say) gets its own recorder
+    wrap = ""
+    if ui.capture_output:
+        wrap = f'''
+if [[ "$GHST_PTY_TTY" != "$TTY" ]]; then
+    unset GHST_PTY_OUT GHST_PTY_TTY
+    if [[ -o interactive && -t 0 && -t 1 && "$TERM" != dumb && -z "$GHST_NO_CAPTURE" ]] \\
+        && [[ -x {q(sys.executable)} ]]; then
+        __ghst_zsh="${{${{(M)SHELL:#*zsh}}:-${{commands[zsh]:-/bin/zsh}}}}"
+        [[ -o login ]] && __ghst_zsh=("$__ghst_zsh" -l)
+        exec {q(sys.executable)} -m ghst.pty_wrap -- "${{__ghst_zsh[@]}}"
+    fi
+fi
+'''
 
     print(f'''# ghst — AI-powered shell plugin
 # Add to .zshrc: eval "$(ghst shell-init zsh)"
-
+{wrap}
 export __GHST_SRC_DIR="{src_dir}"
 export __GHST_SOCKET="{socket_path}"{ghost_export}{color_exports}
 {ui_settings}
@@ -769,6 +790,7 @@ SETTINGS_HELP: list[tuple[str, list[tuple[str, str]]]] = [
         ("autocomplete_timeout_ms", "give up on a suggestion after this long"),
         ("ghost_color", "ghost text colour: 256-colour index or #rrggbb"),
         ("tab_behavior", "Tab while ghost text shows: complete (zsh's own) or accept"),
+        ("capture_output", "let suggestions see the last command's output (new tabs)"),
     ]),
     ("History", [
         ("history_source", "past commands from: auto, atuin, zsh, or off"),

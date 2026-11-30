@@ -177,6 +177,46 @@ def _strip_code_fences(text: str) -> str:
     return m.group(1).strip() if m else text
 
 
+# Output that points at a next command: "did you mean", "run `npm audit fix`"
+_HINT_RE = re.compile(
+    r"did you mean|most similar command|maybe you meant|perhaps you meant"
+    r"|\b(?:try|run|use|install|instead)\b|--set-upstream|not found",
+    re.IGNORECASE,
+)
+OUTPUT_PROMPT_LINES = 20  # lines of the last command's output a prompt gets
+
+
+def _output_has_hint(exit_status: int, output: str) -> bool:
+    """Is the last command's output worth a suggestion of its own?"""
+    if not output.strip():
+        return False
+    # Stopped by a signal (Ctrl+C is 130): the user quit it, nothing failed
+    failed = exit_status != 0 and not 128 < exit_status <= 128 + 31
+    return failed or bool(_HINT_RE.search(output))
+
+
+async def _read_last_output(path: str, seq: int) -> str:
+    """The last command's output, from the file ghst's recorder writes.
+
+    The first line is the command number it belongs to. The recorder writes
+    the file as the prompt comes back, so it can be a moment behind a request
+    sent right then: wait briefly for the right one.
+    """
+    name = os.path.basename(path)
+    if not name.startswith(f"ghst-{os.getuid()}-out-"):
+        return ""  # only ever read the recorder's own files
+    for _ in range(15):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                first, _, rest = f.read(64 * 1024).partition("\n")
+            if int(first or 0) >= seq:
+                return rest.rstrip("\n")
+        except (OSError, ValueError):
+            pass
+        await asyncio.sleep(0.02)
+    return ""
+
+
 class GhstDaemon:
     """Main daemon process."""
 
@@ -191,6 +231,8 @@ class GhstDaemon:
         self._last_activity: float = 0.0
         self._rate_limiter = RateLimiter(self.config.ui.rate_limit_rpm)
         self._inflight_complete: asyncio.Task[dict[str, Any]] | None = None
+        self._arrivals = 0  # complete requests read off the socket so far
+        self._newest_complete = 0
         self._stopping = asyncio.Event()
         self._lock_file: Any = None
 
@@ -200,6 +242,17 @@ class GhstDaemon:
         req_type = data.get("type", "")
         try:
             if req_type == "complete":
+                # A request that arrived before the newest one is stale (it
+                # may have waited on a history lookup): drop it, don't let it
+                # cancel the newer one
+                arrival = data.get("_arrival", self._arrivals)
+                if arrival < self._newest_complete:
+                    return {
+                        "type": "complete",
+                        "request_id": data.get("request_id", ""),
+                        "suggestion": "",
+                    }
+                self._newest_complete = arrival
                 # Cancel stale in-flight autocomplete to free up resources
                 if self._inflight_complete and not self._inflight_complete.done():
                     self._inflight_complete.cancel()
@@ -242,40 +295,58 @@ class GhstDaemon:
         last_command = data.get("last_command", "")
         last_output = data.get("last_output", "")
         request_id = data.get("request_id", "")
+        exit_status = data.get("exit_status", 0)
+        if not last_output and isinstance(data.get("output_file"), str):
+            last_output = await _read_last_output(
+                data["output_file"], int(data.get("output_seq") or 0)
+            )
 
         # Rate limit check
         if not self._rate_limiter.allow():
             logger.debug("Rate limit exceeded — dropping request")
             return {"type": "complete", "request_id": request_id, "suggestion": ""}
 
-        is_proactive = not buffer and last_output
+        last_output = sanitize_output(last_output) if last_output else ""
+        # The output only goes in the prompt when it hints at a next command
+        if not _output_has_hint(exit_status, last_output):
+            last_output = ""
+        prompt_output = "\n".join(last_output.splitlines()[-OUTPUT_PROMPT_LINES:])
 
-        if is_proactive:
-            # Add to session buffer
-            sanitized_output = sanitize_output(last_output)
-            self.session.add(last_command, sanitized_output)
-
-            # Skip proactive on high latency
+        if not buffer:
+            # Empty prompt: suggest a next command from the last one's output
+            empty = {"type": "complete", "request_id": request_id, "suggestion": ""}
+            if not last_output or not self.config.ui.proactive_suggestions:
+                return empty
+            self.session.add(last_command, last_output)
             if self.llm.health.is_high_latency:
-                return {"type": "complete", "request_id": request_id, "suggestion": ""}
-
-            session_text = self.session.format_for_prompt()
-            messages = [
-                {"role": "system", "content": proactive_system(session_text)},
-                {"role": "user", "content": proactive_user(
-                    cwd=cwd, history=history, last_command=last_command,
-                    last_output=sanitized_output, shell=shell,
-                )},
-            ]
+                return empty
+            messages = []
+            fim_prompt = ""
+            if resolve_autocomplete_mode(self.config) == "fim":
+                fim_prompt = autocomplete_fim(
+                    buffer="", cwd=cwd, history=history,
+                    last_command=last_command, last_output=prompt_output,
+                )
+            else:
+                messages = [
+                    {"role": "system", "content": proactive_system(
+                        self.session.format_for_prompt()
+                    )},
+                    {"role": "user", "content": proactive_user(
+                        cwd=cwd, history=history, last_command=last_command,
+                        last_output=last_output, shell=shell,
+                    )},
+                ]
             cache_key = ("proactive", last_command, cwd, str(hash(last_output)))
             model = self.config.provider.effective_autocomplete_model
             suggestion = await self.llm.complete(
                 messages, model=model, timeout=self._autocomplete_timeout,
-                use_cache_key=cache_key,
+                use_cache_key=cache_key, single_line=True, fim_prompt=fim_prompt,
             )
+            if suggestion.strip() == last_command.strip():
+                return empty  # the command that just failed
         else:
             # Regular autocomplete
-            exit_status = data.get("exit_status", 0)
             ctx = self.context.gather(cwd, shell)
             raw_matches = data.get("history_matches")
             if not isinstance(raw_matches, list):
@@ -288,6 +359,7 @@ class GhstDaemon:
                     buffer=buffer, cwd=cwd, history=history,
                     dir_listing=ctx.dir_listing(cwd, max_entries=20),
                     git_branch=ctx.git_branch, history_matches=history_matches,
+                    last_command=last_command, last_output=prompt_output,
                 )
             else:
                 messages = [
@@ -302,9 +374,10 @@ class GhstDaemon:
                         project_types=ctx.project_types,
                         active_env=ContextInfo.active_env(),
                         history_matches=history_matches,
+                        last_command=last_command, last_output=prompt_output,
                     )},
                 ]
-            cache_key = ("autocomplete", buffer, cwd)
+            cache_key = ("autocomplete", buffer, cwd, str(hash(prompt_output)))
             model = self.config.provider.effective_autocomplete_model
             suggestion = await self.llm.complete(
                 messages, model=model, timeout=self._autocomplete_timeout,
@@ -472,6 +545,9 @@ class GhstDaemon:
                     logger.warning("Invalid JSON received: %r", line[:200])
                     continue
 
+                if data.get("type") == "complete":
+                    self._arrivals += 1
+                    data["_arrival"] = self._arrivals
                 if data.get("type") == "complete" and data.get("stream_history"):
                     # Show the best history match at once while the model works
                     buffer = data.get("buffer", "")
@@ -482,6 +558,7 @@ class GhstDaemon:
                     data["history_matches"] = matches
                     if (
                         self.config.ui.instant_history
+                        and buffer
                         and matches
                         and matches[0].startswith(buffer)
                     ):

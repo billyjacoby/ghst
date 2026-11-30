@@ -73,7 +73,7 @@ __ghst_send_request() {
     done
     # zsh history source: prefix matches from this shell's history, newest first
     local -a matches match_parts
-    if [[ "$__GHST_HISTORY_SOURCE" == zsh ]] && (( ${__GHST_HISTORY_LIMIT:-5} > 0 )); then
+    if [[ "$__GHST_HISTORY_SOURCE" == zsh && -n "$buffer" ]] && (( ${__GHST_HISTORY_LIMIT:-5} > 0 )); then
         zmodload -F zsh/parameter p:history 2>/dev/null
         # (b) + ~ match the typed text literally, even with GLOB_SUBST set
         matches=( "${(@M)${(@v)history}:#${~${(b)buffer}}?*}" )
@@ -85,9 +85,18 @@ __ghst_send_request() {
     local match_field=""
     [[ "$__GHST_HISTORY_SOURCE" == zsh ]] && match_field=",\"history_matches\":[${(j:,:)match_parts}]"
 
+    # What the last command printed, when the shell runs under ghst's
+    # recorder: the daemon reads it from the recorder's file
+    local output_field=""
+    if [[ -n "$GHST_PTY_OUT" ]] && (( __GHST_PTY_SEQ )); then
+        __ghst_json_str "$GHST_PTY_OUT"; local out_json="$REPLY"
+        __ghst_json_str "$__GHST_LAST_CMD"
+        output_field=",\"last_command\":$REPLY,\"output_file\":$out_json,\"output_seq\":$__GHST_PTY_SEQ"
+    fi
+
     __ghst_json_str "$buffer"; local buf_json="$REPLY"
     __ghst_json_str "$PWD"; local cwd_json="$REPLY"
-    local json_req="{\"type\":\"complete\",\"request_id\":\"ac-$RANDOM\",\"buffer\":$buf_json,\"cursor_pos\":$cursor_pos,\"cwd\":$cwd_json,\"shell\":\"zsh\",\"history\":[${(j:,:)parts}],\"exit_status\":${__GHST_LAST_EXIT:-0},\"stream_history\":true$match_field}"
+    local json_req="{\"type\":\"complete\",\"request_id\":\"ac-$RANDOM\",\"buffer\":$buf_json,\"cursor_pos\":$cursor_pos,\"cwd\":$cwd_json,\"shell\":\"zsh\",\"history\":[${(j:,:)parts}],\"exit_status\":${__GHST_LAST_EXIT:-0},\"stream_history\":true$match_field$output_field}"
     __GHST_REQ_BUFFER="$buffer"
     __GHST_FROM_HISTORY=0
 
@@ -364,6 +373,19 @@ __ghst_line_finish() {
     zle .accept-line
 }
 
+# ── New prompt: suggest a next command from the last one's output ──────────
+# e.g. after "git pussh" fails with "The most similar command is push", ghost
+# text offers "git push" on the empty line. Needs the output recorder; the
+# daemon only answers when the output hints at something (or it failed).
+typeset -gi __GHST_PROACTIVE_SEQ=0
+__ghst_line_init() {
+    (( __GHST_PROACTIVE && ! __GHST_AUTOCOMPLETE_DISABLED )) || return
+    [[ -n "$GHST_PTY_OUT" && -z "$BUFFER" ]] || return
+    (( __GHST_PTY_SEQ > __GHST_PROACTIVE_SEQ )) || return  # once per command
+    __GHST_PROACTIVE_SEQ=$__GHST_PTY_SEQ
+    __ghst_send_request "" 0
+}
+
 # ── Register widgets ─────────────────────────────────────────────────────────
 zle -N __ghst_self_insert
 zle -N __ghst_backward_delete
@@ -374,6 +396,8 @@ zle -N __ghst_accept_or_end
 zle -N __ghst_line_finish
 zle -N __ghst_dismiss
 zle -N __ghst_on_response
+autoload -Uz add-zle-hook-widget
+add-zle-hook-widget line-init __ghst_line_init
 
 # ── Keybindings ──────────────────────────────────────────────────────────────
 bindkey -M main -R ' '-'~' __ghst_self_insert   # All printable chars

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -13,6 +15,8 @@ from ghst.daemon import (
     RateLimiter,
     SessionBuffer,
     _ensure_leading_space,
+    _output_has_hint,
+    _read_last_output,
     _strip_code_fences,
 )
 
@@ -196,3 +200,94 @@ async def test_nl_command_strips_markdown_fence(tmp_path: Path) -> None:
     daemon.llm.complete_with_retry = fenced  # type: ignore[method-assign]
     result = await daemon.handle_request({"type": "nl", "prompt": "disk usage"})
     assert result["command"] == "du -sh ."
+
+
+class TestLastOutput:
+    """Suggestions from what the last command printed (capture_output)."""
+
+    @pytest.mark.parametrize(("status", "output", "expected"), [
+        (1, "error: something broke", True),
+        (0, "The most similar command is\n\tpush", True),
+        (0, "found 3 vulnerabilities\nrun `npm audit fix`", True),
+        (0, "file1\nfile2", False),
+        (130, "^C", False),  # Ctrl+C: the user stopped it
+        (1, "   ", False),
+    ])
+    def test_output_has_hint(self, status: int, output: str, expected: bool) -> None:
+        assert _output_has_hint(status, output) is expected
+
+    @pytest.mark.asyncio
+    async def test_read_waits_for_the_right_command(self, tmp_path: Path) -> None:
+        path = tmp_path / f"ghst-{os.getuid()}-out-1"
+        path.write_text("3\nold output\n")
+
+        async def recorder_catches_up() -> None:
+            await asyncio.sleep(0.05)
+            path.write_text("4\nnew output\n")
+
+        task = asyncio.create_task(recorder_catches_up())
+        assert await _read_last_output(str(path), 4) == "new output"
+        await task
+
+    @pytest.mark.asyncio
+    async def test_read_only_the_recorders_files(self, tmp_path: Path) -> None:
+        other = tmp_path / "secrets"
+        other.write_text("0\nhunter2\n")
+        assert await _read_last_output(str(other), 0) == ""
+
+    @pytest.mark.asyncio
+    async def test_empty_prompt_suggests_from_output(self, tmp_path: Path) -> None:
+        path = tmp_path / f"ghst-{os.getuid()}-out-2"
+        path.write_text(
+            "1\ngit: 'pussh' is not a git command.\n\nThe most similar command is\n\tpush\n"
+        )
+        daemon = GhstDaemon(GhstConfig())
+        with patch.object(
+            daemon.llm, "complete", new_callable=AsyncMock, return_value="git push",
+        ) as complete:
+            result = await daemon.handle_request({
+                "type": "complete", "buffer": "", "cwd": "/tmp", "history": ["git pussh"],
+                "exit_status": 1, "last_command": "git pussh",
+                "output_file": str(path), "output_seq": 1,
+            })
+        assert result["suggestion"] == "git push"
+        assert "most similar command" in str(complete.call_args)
+
+    @pytest.mark.asyncio
+    async def test_empty_prompt_after_plain_output_asks_nothing(self, tmp_path: Path) -> None:
+        path = tmp_path / f"ghst-{os.getuid()}-out-3"
+        path.write_text("1\nfile1\nfile2\n")
+        daemon = GhstDaemon(GhstConfig())
+        with patch.object(daemon.llm, "complete", new_callable=AsyncMock) as complete:
+            result = await daemon.handle_request({
+                "type": "complete", "buffer": "", "cwd": "/tmp", "history": ["ls"],
+                "exit_status": 0, "last_command": "ls",
+                "output_file": str(path), "output_seq": 1,
+            })
+        assert result["suggestion"] == ""
+        complete.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_failed_command_is_not_suggested_again(self, tmp_path: Path) -> None:
+        daemon = GhstDaemon(GhstConfig())
+        with patch.object(
+            daemon.llm, "complete", new_callable=AsyncMock, return_value="gti status",
+        ):
+            result = await daemon.handle_request({
+                "type": "complete", "buffer": "", "cwd": "/tmp", "history": [],
+                "exit_status": 127, "last_command": "gti status",
+                "last_output": "zsh: command not found: gti",
+            })
+        assert result["suggestion"] == ""
+
+    @pytest.mark.asyncio
+    async def test_older_request_cannot_cancel_a_newer_one(self) -> None:
+        daemon = GhstDaemon(GhstConfig())
+        daemon._newest_complete = 5
+        with patch.object(daemon.llm, "complete", new_callable=AsyncMock) as complete:
+            result = await daemon.handle_request({
+                "type": "complete", "buffer": "git st", "cwd": "/tmp", "history": [],
+                "_arrival": 4,
+            })
+        assert result["suggestion"] == ""
+        complete.assert_not_called()

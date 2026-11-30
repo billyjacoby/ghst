@@ -35,6 +35,21 @@ class TestShellInit:
             main(["shell-init", "zsh"])
         assert f"typeset -gi __GHST_TAB_ACCEPT={flag}" in capsys.readouterr().out
 
+    def test_shell_init_runs_under_recorder_only_when_asked(
+        self, capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        config = GhstConfig()
+        with patch("ghst.cli.GhstConfig.load", return_value=config):
+            main(["shell-init", "zsh"])
+        assert "ghst.pty_wrap" not in capsys.readouterr().out
+        config.ui.capture_output = True
+        with patch("ghst.cli.GhstConfig.load", return_value=config):
+            main(["shell-init", "zsh"])
+        out = capsys.readouterr().out
+        assert "-m ghst.pty_wrap" in out
+        # Before anything else, so the outer shell doesn't load ghst twice
+        assert out.index("ghst.pty_wrap") < out.index("__GHST_SOCKET")
+
     def test_tab_completes_by_default(self) -> None:
         assert GhstConfig().ui.tab_behavior == "complete"
 

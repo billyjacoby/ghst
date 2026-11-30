@@ -76,8 +76,15 @@ history_search_limit = 500
 # Enable/disable error correction (suggest fixes for failed commands)
 error_correction = true
 
-# Enable/disable proactive suggestions (suggest next command from terminal output)
+# Suggest a next command on the empty prompt from what the last command
+# printed, e.g. "git push" after git says "The most similar command is push".
+# Needs capture_output
 proactive_suggestions = true
+
+# Let suggestions see what the last command printed. The shell then runs under
+# ghst's output recorder, a small process between the terminal and zsh (like
+# script(1)); programs still see a real terminal. New tabs pick it up
+capture_output = false
 
 # Max lines of terminal output to capture for proactive suggestions
 proactive_output_lines = 50

@@ -168,15 +168,30 @@ $ █
 $ █
 ```
 
-## What happens under the hood (proactive suggestions) — NOT YET IMPLEMENTED
+## What happens under the hood (proactive suggestions)
 
-> **Status**: The daemon-side infrastructure exists (session buffer, proactive prompt,
-> `_handle_complete` detects proactive mode when `buffer=""` and `last_output` is present),
-> but the shell-side output capture is not implemented. See "Output capture mechanism" below.
-> Currently `preexec` only records the command name and `precmd` records exit status — no
-> output is captured or sent to the daemon.
+> **Status**: Implemented behind `capture_output` (off by default), with an output
+> recorder instead of the shell-side capture planned below. See "Output capture mechanism".
+> What actually happens:
+>
+> 1. `preexec` prints `OSC 6973;C` (or `OSC 6973;S` for a command in
+>    `proactive_capture_blocklist`) and counts the command in `__GHST_PTY_SEQ`.
+> 2. `precmd` prints `OSC 6973;D;<seq>`. The recorder strips both markers, cleans up the
+>    bytes in between (escape codes, `\r` redraws, full-screen apps dropped) and writes
+>    `<seq>\n<last 50 lines>` to `$GHST_PTY_OUT`.
+> 3. `zle-line-init` sends a `complete` request with an empty buffer, once per command,
+>    with `last_command`, `output_file` and `output_seq`. Typed requests carry the same
+>    fields.
+> 4. The daemon reads the file (waiting up to 300ms for the right `seq`), keeps the output
+>    only if the command failed (not by a signal, so Ctrl+C is ignored) or the output
+>    matches `_HINT_RE`, and puts its last 20 lines in the prompt. For FIM, that is the
+>    transcript after `$ <last command>`, and the model writes the next `$ ` line. A reply
+>    equal to the failed command is dropped.
+>
+> There is no shell-side heuristic and no prefetch in `precmd`; the request goes out as the
+> line editor starts, which in practice is the same moment.
 
-### Planned flow (when output capture is available)
+### Original plan
 
 ```
 Previous command finishes
@@ -410,9 +425,18 @@ __ghst_self_insert (ZLE widget, bound to all printable chars via range binding)
   └── Any printable    → clear ghost, insert char, restart debounce cycle
 ```
 
-## Output capture mechanism (for proactive suggestions) — DEFERRED
+## Output capture mechanism (for proactive suggestions)
 
-> **Status**: Not implemented. The FIFO/tee approach described below was too invasive
+> **Status**: Implemented as an output recorder (`src/ghst/pty_wrap.py`), not with the
+> design below. With `capture_output` on, `ghst shell-init` first re-execs zsh under
+> `python -m ghst.pty_wrap`, a pty proxy like `script(1)`. Programs keep a real terminal
+> (colors, progress bars and `isatty` checks are unchanged), there are no per-command
+> processes, and it works in any terminal. The recorder sets `GHST_PTY_OUT` (the output
+> file) and `GHST_PTY_TTY`; a shell whose `$TTY` differs (tmux inside a recorded shell)
+> gets its own recorder. It adds about 10% to a flood of output (`seq 1 1000000`) and
+> nothing noticeable otherwise.
+>
+> History of the earlier attempt: the FIFO/tee approach described below was too invasive
 > on macOS zsh 5.9 — it created background processes that leaked job notifications
 > (`[1] done`, `[2] done`) on every command, and broke `exec zsh`. The mechanism was
 > removed entirely. Proactive suggestions require a non-invasive output capture approach
@@ -523,7 +547,7 @@ Total perceived latency: debounce + model inference time
 Target: ghost text appears within 300-600ms of pause
 ```
 
-### Proactive suggestions (not yet implemented — needs output capture)
+### Proactive suggestions (planned pipeline; see the status note above for what shipped)
 
 ```
 Command finishes → precmd fires → Heuristic check (<1ms)
@@ -576,7 +600,7 @@ Three parameters significantly affect the quality and verbosity of autocomplete 
 | Debounce | `exec {fd}< <(sleep $delay && echo fire)` + `zle -F` | Process substitution timer avoids `sched` limitations; fd integrates with ZLE event loop |
 | Debounce timing | 100ms base / 50ms for long buffers (all configurable) | Adaptive — `__GHST_DELAY`, `__GHST_DELAY_SHORT`, `__GHST_DELAY_THRESHOLD` |
 | Min chars | 3 (configurable via `__GHST_MIN_CHARS`) | Single-char suggestions are rarely useful |
-| Proactive on empty buffer | Planned but output capture not yet implemented | Requires non-invasive output capture (FIFO/tee approach was too invasive) |
+| Proactive on empty buffer | With `capture_output`: one request per command from `zle-line-init` | Output comes from the pty recorder; the daemon answers only when the output hints at a next command |
 | Completion spacing | `_ensure_leading_space()` in daemon for `-\|>&;<()` chars | LLMs sometimes omit leading spaces; heuristic adds them for flag/operator tokens |
 | Code fence removal | `_strip_code_fences()` regex in daemon | LLMs sometimes wrap responses in \`\`\`...\`\`\` blocks; regex unwraps them |
 | Prompt caching | Anthropic `cache_control: {"type": "ephemeral"}` on system prompt | ~50% TTFT reduction on cache hit; system prompt is stable across requests |

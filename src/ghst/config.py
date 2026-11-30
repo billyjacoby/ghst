@@ -87,6 +87,10 @@ class UIConfig:
     history_search_limit: int = 500
     error_correction: bool = True
     proactive_suggestions: bool = True
+    # Run the shell under ghst's output recorder so suggestions can use what
+    # the last command printed ("did you mean ...?"). Off by default: it puts
+    # a small process between the terminal and the shell
+    capture_output: bool = False
     proactive_output_lines: int = 50
     proactive_capture_blocklist: list[str] = field(
         default_factory=lambda: list(DEFAULT_CAPTURE_BLOCKLIST)
@@ -213,6 +217,7 @@ class GhstConfig:
         "history_search_limit": ("ui", "history_search_limit"),
         "error_correction": ("ui", "error_correction"),
         "proactive_suggestions": ("ui", "proactive_suggestions"),
+        "capture_output": ("ui", "capture_output"),
         "proactive_output_lines": ("ui", "proactive_output_lines"),
         "history_source": ("ui", "history_source"),
         "autocomplete_mode": ("ui", "autocomplete_mode"),

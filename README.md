@@ -5,6 +5,7 @@ LLM-powered ghost-text autocomplete, natural language commands, and semantic his
 ## Features
 
 - **Autocomplete** — Ghost text as you type: your best matching past command at once (atuin or zsh history), then the model's suggestion (which may extend that command, not replace it). → accepts one piece at a time, Cmd+→ or End all of it. Tab stays zsh's own completion.
+- **Reads the last command's output** (opt in with `ghst set capture_output on`) — after `git pussh` fails with "The most similar command is push", the empty prompt offers `git push`; after `git push` asks for `--set-upstream origin feat`, so does the ghost text. Suggestions while you type see it too.
 - **Natural Language Commands** — Press Cmd+I (or Ctrl+G), describe what you want in English, get a shell command.
 - **Runs locally or in the cloud** — a local server such as oMLX or Ollama, your ChatGPT Plus/Pro plan, OpenAI, or Anthropic. Set up with `ghst provider`.
 - **History Search** — Search your shell history with natural language instead of substring matching (bind it with `history_search_hotkey`, e.g. `"^R"`).
@@ -94,6 +95,25 @@ $ git sta‹tus --short›
 - **→** — Accept the next word or path segment (`src/`, then `ghst/`, …)
 - **Esc** — Dismiss
 
+#### Using the last command's output
+
+```
+$ git pussh
+git: 'pussh' is not a git command. See 'git --help'.
+
+The most similar command is
+	push
+$ ‹git push›
+```
+
+Turn it on with `ghst set capture_output on`, then open a new tab. A shell can't see what its commands printed, so ghst runs zsh under a small recorder, like `script(1)`, that sits between the terminal and zsh and keeps the tail of each command's output (`src/ghst/pty_wrap.py`). Programs still talk to a real terminal, so colors, progress bars and full-screen apps work as before, in any terminal (Ghostty, iTerm2, kitty, GNOME Terminal, inside tmux, …).
+
+- The empty prompt gets a suggestion only when the command failed or its output points somewhere ("did you mean", "run …", "use …"). Ctrl+C doesn't count as a failure.
+- Output of full-screen apps and of the commands in `proactive_capture_blocklist` (ssh, vim, less, python, …) isn't kept.
+- New tabs start a little slower: zsh starts once, then again under the recorder, so your `.zshrc` runs twice (about 150ms on a typical setup).
+- With Powerlevel10k's instant prompt on, the recorder doesn't start: instant prompt keeps stdout off the terminal while `.zshrc` runs, and ghst only starts the recorder from a real terminal.
+- `GHST_NO_CAPTURE=1` skips the recorder for one shell. `proactive_suggestions = false` keeps the output for typed suggestions but leaves the empty prompt alone.
+
 ### Natural Language Commands (Cmd+I or Ctrl+G)
 
 ```
@@ -141,6 +161,7 @@ autocomplete_min_chars = 2              # Min chars before autocomplete fires
 nl_hotkey = "^G ^[[105;9u"              # Cmd+I / Ctrl+G (space-separated keys)
 history_search_hotkey = ""              # History search hotkey ("" = unbound, "^R" to take Ctrl+R)
 history_source = "auto"                 # Past commands: "auto" (atuin, else zsh), "atuin", "zsh", "off"
+capture_output = false                  # Let suggestions see the last command's output (new tabs)
 autocomplete_mode = "auto"              # "chat", or "fim" (fill-in-the-middle) for base coder models
 history_match_limit = 5                 # How many past commands to use
 instant_history = true                  # Show the best past command before the model answers
@@ -228,6 +249,7 @@ ghst sends the following data to your configured LLM provider:
 - **Current buffer** (what you've typed so far)
 - **Current working directory** and **directory listing** (non-hidden files/folders)
 - **Recent shell history** (last 5-10 commands)
+- **The last command's output** (its last 20-50 lines), only with `capture_output` on and only when the command failed or the output hints at a next command
 - **Git context** — current branch, dirty status, local branch names
 - **Project type** — detected from marker files (e.g. `package.json`, `pyproject.toml`, `Cargo.toml`)
 - **Active environment** — virtualenv name, conda env, `NODE_ENV`
@@ -245,7 +267,6 @@ All sensitive data (API keys, passwords, tokens) is automatically stripped from 
 Planned features for future releases:
 
 - **Error Correction** — Auto-suggest fixes as ghost text when a command fails
-- **Proactive Suggestions** — Read the last command's output and suggest the next command on an empty prompt
 - **Bash & Fish Support** — Extend autocomplete and NL commands beyond zsh
 - **Homebrew Installation** — `brew install ghst` via a Homebrew tap
 

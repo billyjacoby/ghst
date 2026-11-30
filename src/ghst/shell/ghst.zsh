@@ -14,6 +14,7 @@ typeset -g __GHST_LOADED=1
 typeset -g __GHST_LAST_EXIT=0
 typeset -g __GHST_LAST_CMD=""
 typeset -g __GHST_CMD_COUNT=0
+typeset -gi __GHST_PTY_SEQ=0  # commands run under the output recorder
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -64,11 +65,24 @@ __ghst_restart_daemon() {
 __ghst_preexec() {
     __GHST_LAST_CMD="$1"
     __GHST_CAN_UNDO=0  # Ctrl+Z only undoes a generated command not yet run
+    # Under the recorder (capture_output), mark where this command's output
+    # starts; "S" for commands like ssh or vim whose output isn't worth keeping
+    if [[ -n "$GHST_PTY_OUT" ]]; then
+        (( __GHST_PTY_SEQ++ ))
+        local first="${${(z)1}[1]}"
+        if (( ${__GHST_CAPTURE_SKIP[(Ie)${first:t}]} )); then
+            print -n $'\e]6973;S\a'
+        else
+            print -n $'\e]6973;C\a'
+        fi
+    fi
 }
 
 # ── precmd hook — record exit status ─────────────────────────────────────────
 __ghst_precmd() {
     __GHST_LAST_EXIT=$?
+    # ...and where it ends, so the recorder can save it for the daemon
+    [[ -n "$GHST_PTY_OUT" ]] && print -n $'\e]6973;D;'"$__GHST_PTY_SEQ"$'\a'
 
     # Auto-reload check (every 30 commands)
     (( __GHST_CMD_COUNT++ ))

@@ -83,6 +83,8 @@ def autocomplete_user(
     project_types: list[str] | None = None,
     active_env: str = "",
     history_matches: list[str] | None = None,
+    last_command: str = "",
+    last_output: str = "",
 ) -> str:
     recent = [h[:120] for h in history[-5:]]
 
@@ -102,6 +104,11 @@ def autocomplete_user(
         context_lines.append("Recent commands:\n" + "\n".join(recent))
     if exit_status:
         context_lines.append(f"Last exit: {exit_status}")
+    if last_output:
+        context_lines.append(
+            f"Output of the last command ({last_command[:120]}); "
+            f"it may say what to run instead:\n{last_output}"
+        )
     if history_matches:
         context_lines.append(
             "Past commands starting with the same text (most recent first; "
@@ -126,12 +133,15 @@ def autocomplete_fim(
     dir_listing: str = "",
     git_branch: str = "",
     history_matches: list[str] | None = None,
+    last_command: str = "",
+    last_output: str = "",
 ) -> str:
     """A fill-in-the-middle prompt for base coder models (Qwen2.5-Coder tokens).
 
     Base models don't follow instructions, so the context is a shell
-    transcript: past commands that match, then recent ones, then the line
-    being typed, which the model continues.
+    transcript: past commands that match, then recent ones, then what the
+    last command printed, then the line being typed, which the model
+    continues. With an empty line, that is a guess at the next command.
     """
     header = [f"# zsh on {_os_info()}, in {cwd}"]
     if git_branch:
@@ -141,7 +151,12 @@ def autocomplete_fim(
     lines = list(dict.fromkeys(
         [m[:200] for m in reversed(history_matches or [])] + [h[:200] for h in history[-5:]]
     ))
+    if last_command:
+        last_command = last_command[:200]
+        lines = [line for line in lines if line != last_command] + [last_command]
     transcript = "".join(f"$ {line}\n" for line in lines)
+    if last_command and last_output:
+        transcript += last_output.rstrip("\n") + "\n"
     return (
         "<|fim_prefix|>" + "\n".join(header) + "\n" + transcript + f"$ {buffer}"
         + "<|fim_suffix|>\n<|fim_middle|>"
