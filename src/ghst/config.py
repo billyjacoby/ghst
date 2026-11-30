@@ -84,8 +84,6 @@ class UIConfig:
     success_color: str = ""
     warning_color: str = ""
     error_color: str = ""
-    history_search_limit: int = 500
-    error_correction: bool = True
     proactive_suggestions: bool = True
     # Run the shell under ghst's output recorder so suggestions can use what
     # the last command printed ("did you mean ...?"). Off by default: it puts
@@ -216,8 +214,6 @@ class GhstConfig:
         "success_color": ("ui", "success_color"),
         "warning_color": ("ui", "warning_color"),
         "error_color": ("ui", "error_color"),
-        "history_search_limit": ("ui", "history_search_limit"),
-        "error_correction": ("ui", "error_correction"),
         "proactive_suggestions": ("ui", "proactive_suggestions"),
         "capture_output": ("ui", "capture_output"),
         "proactive_output_lines": ("ui", "proactive_output_lines"),
@@ -325,6 +321,8 @@ class GhstConfig:
             value_typed = value
 
         setattr(obj, field_name, value_typed)
+        if section == "provider" and field_name != "name":
+            self.save_profile()  # keep the provider's saved settings in step
         self.write_toml()
         return True
 

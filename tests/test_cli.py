@@ -36,8 +36,9 @@ class TestShellInit:
         assert f"typeset -gi __GHST_TAB_ACCEPT={flag}" in capsys.readouterr().out
 
     def test_shell_init_runs_under_recorder_only_when_asked(
-        self, capsys: pytest.CaptureFixture[str],
+        self, capsys: pytest.CaptureFixture[str], tmp_path: Path,
     ) -> None:
+        recorder = tmp_path / "cache" / "ghst" / "recorder.zsh"
         config = GhstConfig()
         with patch("ghst.cli.GhstConfig.load", return_value=config):
             main(["shell-init", "zsh"])
@@ -49,6 +50,12 @@ class TestShellInit:
         assert "-m ghst.pty_wrap" in out
         # Before anything else, so the outer shell doesn't load ghst twice
         assert out.index("ghst.pty_wrap") < out.index("__GHST_SOCKET")
+        # ...with a copy for the top of .zshrc, removed when turned off
+        assert "-m ghst.pty_wrap" in recorder.read_text()
+        config.ui.capture_output = False
+        with patch("ghst.cli.GhstConfig.load", return_value=config):
+            main(["shell-init", "zsh"])
+        assert not recorder.exists()
 
     def test_tab_completes_by_default(self) -> None:
         assert GhstConfig().ui.tab_behavior == "complete"
@@ -138,8 +145,8 @@ class TestSetGetReset:
             patch("ghst.cli.GhstConfig.load", return_value=config),
             patch("ghst.cli._send_reload"),
         ):
-            main(["set", "error_correction", "false"])
-        assert config.ui.error_correction is False
+            main(["set", "proactive_suggestions", "false"])
+        assert config.ui.proactive_suggestions is False
 
     def test_reset(self, capsys: object, tmp_path: Path) -> None:
         config = GhstConfig()
@@ -226,10 +233,10 @@ class TestConfigWriteToml:
     def test_write_with_non_default_ui(self, tmp_path: Path) -> None:
         config = GhstConfig()
         config.ui.autocomplete_delay_ms = 500
-        config.ui.error_correction = False
+        config.ui.capture_output = True
         config_path = tmp_path / "config.toml"
         config.write_toml(config_path)
 
         loaded = GhstConfig.load(config_path)
         assert loaded.ui.autocomplete_delay_ms == 500
-        assert loaded.ui.error_correction is False
+        assert loaded.ui.capture_output is True

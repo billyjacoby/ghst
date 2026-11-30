@@ -214,25 +214,6 @@ User request: {prompt}
 Generate ONLY the shell command. No explanation."""
 
 
-def error_correction_user(
-    failed_command: str,
-    exit_status: int,
-    stderr: str,
-    cwd: str,
-    shell: str = "zsh",
-) -> str:
-    return f"""\
-Shell: {shell}
-Working directory: {cwd}
-
-Failed command: {failed_command}
-Exit status: {exit_status}
-Error output:
-{stderr}
-
-Return ONLY the corrected command. If you can't determine the fix, return an empty string."""
-
-
 def history_search_user(
     query: str,
     history: list[str],

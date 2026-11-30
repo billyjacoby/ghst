@@ -70,12 +70,6 @@ history_search_hotkey = ""
 # Hotkey for in-shell cheat sheet
 cheat_sheet_hotkey = "^_"
 
-# Max history entries to send to LLM for history search
-history_search_limit = 500
-
-# Enable/disable error correction (suggest fixes for failed commands)
-error_correction = true
-
 # Suggest a next command on the empty prompt from what the last command
 # printed, e.g. "git push" after git says "The most similar command is push".
 # Needs capture_output

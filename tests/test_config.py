@@ -35,7 +35,7 @@ class TestDefaults:
         assert config.ui.autocomplete_min_chars == 2
         assert config.ui.nl_hotkey == "^G ^[[105;9u"
         assert config.ui.history_search_hotkey == ""
-        assert config.ui.error_correction is True
+        assert config.ui.capture_output is False
         assert config.ui.proactive_suggestions is True
         assert config.ui.proactive_output_lines == 50
 
@@ -92,7 +92,7 @@ autocomplete_model = "gpt-4o-mini"
 [ui]
 autocomplete_delay_ms = 300
 autocomplete_min_chars = 5
-error_correction = false
+capture_output = true
 proactive_suggestions = false
 """)
         config = GhstConfig.load(config_file)
@@ -100,7 +100,7 @@ proactive_suggestions = false
         assert config.provider.effective_autocomplete_model == "gpt-4o-mini"
         assert config.ui.autocomplete_delay_ms == 300
         assert config.ui.autocomplete_min_chars == 5
-        assert config.ui.error_correction is False
+        assert config.ui.capture_output is True
         assert config.ui.proactive_suggestions is False
 
     def test_load_nonexistent(self, tmp_path: Path) -> None:

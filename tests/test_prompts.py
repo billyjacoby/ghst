@@ -5,7 +5,6 @@ from __future__ import annotations
 from ghst.prompts import (
     autocomplete_system,
     autocomplete_user,
-    error_correction_user,
     history_search_user,
     nl_command_user,
     proactive_system,
@@ -75,18 +74,6 @@ class TestNLCommand:
         )
         assert "docker run -v" in prompt
         assert "mount current dir" in prompt
-
-
-class TestErrorCorrection:
-    def test_basic(self) -> None:
-        prompt = error_correction_user(
-            failed_command="git pussh origin main",
-            exit_status=1,
-            stderr="git: 'pussh' is not a git command.",
-            cwd="/project",
-        )
-        assert "git pussh" in prompt
-        assert "not a git command" in prompt
 
 
 class TestHistorySearch:

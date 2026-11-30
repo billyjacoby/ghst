@@ -83,24 +83,6 @@ class TestDaemonIntegration:
             assert result["command"] == "find . -name '*.py'"
 
     @pytest.mark.asyncio
-    async def test_daemon_handles_error_correct(self, daemon: GhstDaemon) -> None:
-        mock_return = "git push origin main"
-        with patch.object(
-            daemon.llm, "complete",
-            new_callable=AsyncMock, return_value=mock_return,
-        ):
-            result = await daemon.handle_request({
-                "type": "error_correct",
-                "failed_command": "git pussh origin main",
-                "exit_status": 1,
-                "stderr": "git: 'pussh' is not a git command.",
-                "cwd": "/tmp",
-                "shell": "zsh",
-            })
-            assert result["type"] == "error_correct"
-            assert result["suggestion"] == "git push origin main"
-
-    @pytest.mark.asyncio
     async def test_daemon_handles_proactive(self, daemon: GhstDaemon) -> None:
         with patch.object(
             daemon.llm, "complete",

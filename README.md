@@ -110,8 +110,13 @@ Turn it on with `ghst set capture_output on`, then open a new tab. A shell can't
 
 - The empty prompt gets a suggestion only when the command failed or its output points somewhere ("did you mean", "run …", "use …"). Ctrl+C doesn't count as a failure.
 - Output of full-screen apps and of the commands in `proactive_capture_blocklist` (ssh, vim, less, python, …) isn't kept.
-- New tabs start a little slower: zsh starts once, then again under the recorder, so your `.zshrc` runs twice (about 150ms on a typical setup).
-- With Powerlevel10k's instant prompt on, the recorder doesn't start: instant prompt keeps stdout off the terminal while `.zshrc` runs, and ghst only starts the recorder from a real terminal.
+- Add this near the top of `.zshrc`, above Powerlevel10k's instant prompt if you use it:
+
+  ```zsh
+  [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/ghst/recorder.zsh" ]] && source "${XDG_CACHE_HOME:-$HOME/.cache}/ghst/recorder.zsh"
+  ```
+
+  ghst keeps that file while `capture_output` is on, so zsh starts under the recorder before the rest of `.zshrc` runs. Without the line it still works, from where ghst loads, but `.zshrc` then runs twice on each new tab (about 150ms), and with Powerlevel10k's instant prompt on, the recorder doesn't start at all (instant prompt keeps stdout off the terminal while `.zshrc` runs).
 - `GHST_NO_CAPTURE=1` skips the recorder for one shell. `proactive_suggestions = false` keeps the output for typed suggestions but leaves the empty prompt alone.
 
 ### Natural Language Commands (Cmd+I or Ctrl+G)

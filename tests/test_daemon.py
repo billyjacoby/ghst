@@ -127,16 +127,6 @@ class TestDaemonRequestHandling:
         assert result["command"] == ""
 
     @pytest.mark.asyncio
-    async def test_empty_error_correct(self, daemon: GhstDaemon) -> None:
-        result = await daemon.handle_request({
-            "type": "error_correct",
-            "failed_command": "",
-            "exit_status": 1,
-            "stderr": "",
-        })
-        assert result["suggestion"] == ""
-
-    @pytest.mark.asyncio
     async def test_empty_history_search(self, daemon: GhstDaemon) -> None:
         result = await daemon.handle_request({
             "type": "history_search",
@@ -214,7 +204,10 @@ class TestLastOutput:
         assert _output_has_hint(status, output) is expected
 
     @pytest.mark.asyncio
-    async def test_read_waits_for_the_right_command(self, tmp_path: Path) -> None:
+    async def test_read_waits_for_the_right_command(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
         path = tmp_path / f"ghst-{os.getuid()}-out-1"
         path.write_text("3\nold output\n")
 
@@ -227,13 +220,23 @@ class TestLastOutput:
         await task
 
     @pytest.mark.asyncio
-    async def test_read_only_the_recorders_files(self, tmp_path: Path) -> None:
-        other = tmp_path / "secrets"
+    async def test_read_only_the_recorders_files(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+        (tmp_path / "run").mkdir()
+        other = tmp_path / "run" / "secrets"
         other.write_text("0\nhunter2\n")
         assert await _read_last_output(str(other), 0) == ""
+        elsewhere = tmp_path / f"ghst-{os.getuid()}-out-1"  # right name, wrong folder
+        elsewhere.write_text("0\nhunter2\n")
+        assert await _read_last_output(str(elsewhere), 0) == ""
 
     @pytest.mark.asyncio
-    async def test_empty_prompt_suggests_from_output(self, tmp_path: Path) -> None:
+    async def test_empty_prompt_suggests_from_output(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
         path = tmp_path / f"ghst-{os.getuid()}-out-2"
         path.write_text(
             "1\ngit: 'pussh' is not a git command.\n\nThe most similar command is\n\tpush\n"
@@ -251,7 +254,10 @@ class TestLastOutput:
         assert "most similar command" in str(complete.call_args)
 
     @pytest.mark.asyncio
-    async def test_empty_prompt_after_plain_output_asks_nothing(self, tmp_path: Path) -> None:
+    async def test_empty_prompt_after_plain_output_asks_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
         path = tmp_path / f"ghst-{os.getuid()}-out-3"
         path.write_text("1\nfile1\nfile2\n")
         daemon = GhstDaemon(GhstConfig())

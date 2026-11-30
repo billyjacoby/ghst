@@ -166,6 +166,8 @@ def verify_id_token(
         signature = _b64url_decode(sig_b64)
     except ValueError as e:
         raise ChatGPTError("OpenAI returned a malformed ID token") from e
+    if not isinstance(header, dict) or not isinstance(claims, dict):
+        raise ChatGPTError("OpenAI returned a malformed ID token")
 
     if header.get("alg") != "RS256":
         raise ChatGPTError(f"unexpected ID token algorithm {header.get('alg')!r}")
@@ -332,16 +334,21 @@ def login(*, new_account: bool = False, open_browser: bool = True) -> dict[str, 
         _upsert_record(store, {"client_id": issued_id, "ext_agent_host_id": host})
         save_store(store)
 
-    with httpx.Client() as client:
-        tokens = _token_request(client, {
-            "grant_type": "authorization_code",
-            "client_id": issued_id,
-            "code": code,
-            "code_verifier": verifier,
-            "redirect_uri": redirect_uri,
-            "resource": API_BASE,
-        })
-        jwks = client.get(JWKS_URL, timeout=20).json()
+    try:
+        with httpx.Client() as client:
+            tokens = _token_request(client, {
+                "grant_type": "authorization_code",
+                "client_id": issued_id,
+                "code": code,
+                "code_verifier": verifier,
+                "redirect_uri": redirect_uri,
+                "resource": API_BASE,
+            })
+            jwks_response = client.get(JWKS_URL, timeout=20)
+            jwks_response.raise_for_status()
+            jwks = jwks_response.json()
+    except (httpx.HTTPError, ValueError) as e:
+        raise ChatGPTError(f"couldn't finish signing in with OpenAI: {e}") from e
     claims = verify_id_token(tokens.get("id_token", ""), issued_id, nonce, jwks)
 
     if previous and previous.get("subject") and previous["subject"] != claims["sub"]:
@@ -515,7 +522,7 @@ async def stream_response(
             elif kind == "response.completed":
                 return text
             elif kind in ("response.failed", "error"):
-                error = event.get("response", {}).get("error") or event.get("error") or {}
+                error = (event.get("response") or {}).get("error") or event.get("error") or {}
                 raise ChatGPTError(f"ChatGPT request failed: {error.get('message', kind)}",
                                    error.get("code", ""))
             elif kind == "response.incomplete":

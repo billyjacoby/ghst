@@ -96,16 +96,19 @@ def _shell_init_zsh(config: GhstConfig) -> None:
     wrap = ""
     if ui.capture_output:
         wrap = f'''
+# Start zsh again under ghst's output recorder (capture_output)
 if [[ "$GHST_PTY_TTY" != "$TTY" ]]; then
     unset GHST_PTY_OUT GHST_PTY_TTY
     if [[ -o interactive && -t 0 && -t 1 && "$TERM" != dumb && -z "$GHST_NO_CAPTURE" ]] \\
         && [[ -x {q(sys.executable)} ]]; then
         __ghst_zsh="${{${{(M)SHELL:#*zsh}}:-${{commands[zsh]:-/bin/zsh}}}}"
         [[ -o login ]] && __ghst_zsh=("$__ghst_zsh" -l)
+        export GHST_PTY_LINES={int(ui.proactive_output_lines)}
         exec {q(sys.executable)} -m ghst.pty_wrap -- "${{__ghst_zsh[@]}}"
     fi
 fi
 '''
+    _write_recorder_file(wrap)
 
     print(f'''# ghst — AI-powered shell plugin
 # Add to .zshrc: eval "$(ghst shell-init zsh)"
@@ -140,6 +143,29 @@ fi
             print(source_file.read_text())
         else:
             print(f"# WARNING: {name} not found at {source_file}", file=sys.stderr)
+
+
+def recorder_file() -> Path:
+    cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(cache) / "ghst" / "recorder.zsh"
+
+
+def _write_recorder_file(wrap: str) -> None:
+    """Keep a copy of the recorder start-up code for the top of .zshrc.
+
+    Sourced there, the shell restarts under the recorder before the rest of
+    .zshrc runs, instead of running all of it twice. Removed when
+    capture_output is off, so that line then does nothing.
+    """
+    path = recorder_file()
+    try:
+        if not wrap:
+            path.unlink(missing_ok=True)
+        elif not path.exists() or path.read_text() != wrap:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(wrap)
+    except OSError:
+        pass  # only a speed-up; the code below starts the recorder anyway
 
 
 def _cmd_shell_init(args: argparse.Namespace) -> None:
@@ -415,7 +441,7 @@ def _cmd_init(args: argparse.Namespace) -> None:
     print("\n  You're all set! Open a new shell and start typing.\n")
     print("    → Autocomplete appears as ghost text (→ takes a word, Cmd+→ or End all of it)")
     print("    → Press Cmd+I (or Ctrl+G) to describe a command in English")
-    print("    → Press Ctrl+R to search history in plain English")
+    print("    → `ghst set history_search_hotkey ^R` searches history in plain English")
     print("    → Run `ghst status` to check daemon health")
     print("    → Run `ghst help` for all commands\n")
 
@@ -557,19 +583,17 @@ def _cmd_model_set(args: argparse.Namespace) -> None:
 
     if args.autocomplete:
         config.provider.autocomplete_model = model
-        config.write_toml()
         print(f"  ✓ autocomplete model → {model}")
     elif args.nl:
         config.provider.model = model
-        config.write_toml()
         print(f"  ✓ nl-commands model → {model}")
     else:
         # Set both
         config.provider.model = model
         config.provider.autocomplete_model = model
-        config.write_toml()
         print(f"  ✓ model → {model} (autocomplete + nl-commands)")
-
+    config.save_profile()  # so setting this provider up again offers these models
+    config.write_toml()
     _send_reload(config)
 
 
@@ -882,7 +906,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_provider.set_defaults(func=_cmd_provider)
     provider_sub = sp_provider.add_subparsers(dest="provider_command")
     sp_provider_set = provider_sub.add_parser("set", help="Set provider")
-    sp_provider_set.add_argument("name", help="Provider name (openai, anthropic, chatgpt)")
+    sp_provider_set.add_argument("name", help="Provider name (local, openai, anthropic, chatgpt)")
     sp_provider_set.set_defaults(func=_cmd_provider_set)
 
     # login / logout

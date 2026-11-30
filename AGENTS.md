@@ -50,14 +50,13 @@ tests/
 
 | type | key fields |
 |------|-----------|
-| `complete` | `buffer`, `cwd`, `shell`, `history`, `exit_status`, `last_command`*, `last_output`*, `stream_history`†, `history_matches`‡ |
+| `complete` | `buffer`, `cwd`, `shell`, `history`, `exit_status`, `last_command`*, `output_file`*, `output_seq`*, `last_output`*, `stream_history`†, `history_matches`‡ |
 | `nl` | `prompt`, `cwd`, `shell` |
-| `error_correct` | `failed_command`, `exit_status`, `stderr`, `cwd`, `shell` |
 | `history_search` | `query`, `history`, `shell` |
 | `reload_config` | (none) |
 | `health` | (none) — the daemon checks the LLM server and replies with `ok`, `error`, `latency_ms`, `unlisted_models`, `circuit` |
 
-\* `last_command` and `last_output` are optional fields sent only for proactive suggestions.
+\* Optional. Under the output recorder (`capture_output`) the shell sends `last_command`, `output_file` and `output_seq`, and the daemon reads the output from that file; `last_output` passes the output directly (tests).
 † With `stream_history`, the daemon may first send a line with `"partial": true` holding the best past command, then the model's answer on a second line. The shell keeps the history match unless the model's answer extends it. `suggestion` is always the last field of a reply; the shell parses it from the end.
 ‡ `history_matches` is sent by the shell when `history_source` is zsh; for atuin the daemon looks them up itself.
 

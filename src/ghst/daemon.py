@@ -32,7 +32,6 @@ from ghst.prompts import (
     autocomplete_fim,
     autocomplete_system,
     autocomplete_user,
-    error_correction_user,
     history_search_user,
     nl_command_user,
     proactive_system,
@@ -201,8 +200,11 @@ async def _read_last_output(path: str, seq: int) -> str:
     the file as the prompt comes back, so it can be a moment behind a request
     sent right then: wait briefly for the right one.
     """
-    name = os.path.basename(path)
-    if not name.startswith(f"ghst-{os.getuid()}-out-"):
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    if (
+        os.path.dirname(path) != runtime_dir
+        or not os.path.basename(path).startswith(f"ghst-{os.getuid()}-out-")
+    ):
         return ""  # only ever read the recorder's own files
     for _ in range(15):
         try:
@@ -271,8 +273,6 @@ class GhstDaemon:
                     }
             elif req_type == "nl":
                 return await self._handle_nl(data)
-            elif req_type == "error_correct":
-                return await self._handle_error_correct(data)
             elif req_type == "history_search":
                 return await self._handle_history_search(data)
             elif req_type == "health":
@@ -441,31 +441,6 @@ class GhstDaemon:
                 response["warning"] = warning
 
         return response
-
-    async def _handle_error_correct(self, data: dict[str, Any]) -> dict[str, Any]:
-        """Handle error correction requests."""
-        failed_command = data.get("failed_command", "")
-        exit_status = data.get("exit_status", 1)
-        stderr = sanitize_output(data.get("stderr", ""))
-        cwd = data.get("cwd", os.getcwd())
-        shell = data.get("shell", "zsh")
-
-        if not failed_command:
-            return {"type": "error_correct", "suggestion": ""}
-
-        messages = [
-            {"role": "system", "content": COMMAND_SYSTEM},
-            {"role": "user", "content": error_correction_user(
-                failed_command=failed_command, exit_status=exit_status,
-                stderr=stderr, cwd=cwd, shell=shell,
-            )},
-        ]
-        model = self.config.provider.effective_autocomplete_model
-        suggestion = await self.llm.complete(
-            messages, model=model, timeout=self._autocomplete_timeout,
-        )
-
-        return {"type": "error_correct", "suggestion": suggestion.rstrip()}
 
     async def _handle_history_search(self, data: dict[str, Any]) -> dict[str, Any]:
         """Handle natural language history search."""

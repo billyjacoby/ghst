@@ -60,6 +60,8 @@ def ask_key(prompt: str, saved: str, optional: bool = False) -> str:
         answer = getpass.getpass(f"  {prompt}{hint}: ").strip()
     except EOFError:
         answer = ""
+    # Arrow keys pressed while typing leave escape sequences ("\x1b[C")
+    answer = re.sub(r"\x1b\[[0-9;]*[A-Za-z~]|\x1bO[A-Za-z]", "", answer)
     return re.sub(r"[\x00-\x1f\x7f]", "", answer) or saved
 
 
