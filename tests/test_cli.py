@@ -23,6 +23,43 @@ class TestShellInit:
             assert "__GHST_SOCKET" in captured.out
             assert "ghst start" in captured.out
 
+    @pytest.mark.parametrize(("behavior", "flag"), [
+        ("complete", 0), ("accept", 1), ("nonsense", 0),
+    ])
+    def test_shell_init_exports_tab_behavior(
+        self, capsys: pytest.CaptureFixture[str], behavior: str, flag: int,
+    ) -> None:
+        config = GhstConfig()
+        config.ui.tab_behavior = behavior
+        with patch("ghst.cli.GhstConfig.load", return_value=config):
+            main(["shell-init", "zsh"])
+        assert f"typeset -gi __GHST_TAB_ACCEPT={flag}" in capsys.readouterr().out
+
+    def test_shell_init_runs_under_recorder_only_when_asked(
+        self, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    ) -> None:
+        recorder = tmp_path / "cache" / "ghst" / "recorder.zsh"
+        config = GhstConfig()
+        with patch("ghst.cli.GhstConfig.load", return_value=config):
+            main(["shell-init", "zsh"])
+        assert "ghst.pty_wrap" not in capsys.readouterr().out
+        config.ui.capture_output = True
+        with patch("ghst.cli.GhstConfig.load", return_value=config):
+            main(["shell-init", "zsh"])
+        out = capsys.readouterr().out
+        assert "-m ghst.pty_wrap" in out
+        # Before anything else, so the outer shell doesn't load ghst twice
+        assert out.index("ghst.pty_wrap") < out.index("__GHST_SOCKET")
+        # ...with a copy for the top of .zshrc, removed when turned off
+        assert "-m ghst.pty_wrap" in recorder.read_text()
+        config.ui.capture_output = False
+        with patch("ghst.cli.GhstConfig.load", return_value=config):
+            main(["shell-init", "zsh"])
+        assert not recorder.exists()
+
+    def test_tab_completes_by_default(self) -> None:
+        assert GhstConfig().ui.tab_behavior == "complete"
+
     def test_shell_init_unsupported_shell(self) -> None:
         with pytest.raises(SystemExit):
             main(["shell-init", "bash"])  # type: ignore[arg-type]
@@ -39,16 +76,34 @@ class TestHelp:
     def test_help_shows_features(self, capsys: object) -> None:
         main(["help"])
         captured = capsys.readouterr()  # type: ignore[attr-defined]
-        assert "Autocomplete" in captured.out
+        assert "ghst provider" in captured.out
+        assert "ghst login" in captured.out
         assert "Ctrl+G" in captured.out
+        assert "\x1b[" not in captured.out  # no colours when not a terminal
 
     def test_help_specific_command(self, capsys: object) -> None:
         main(["help", "init"])
         captured = capsys.readouterr()  # type: ignore[attr-defined]
-        assert "wizard" in captured.out.lower()
+        assert "first-time setup" in captured.out.lower()
+
+    def test_dash_h_shows_command_help(self, capsys: object) -> None:
+        main(["provider", "-h"])
+        captured = capsys.readouterr()  # type: ignore[attr-defined]
+        assert "oMLX" in captured.out
+
+    def test_help_settings_lists_keys(self, capsys: object) -> None:
+        config = GhstConfig()
+        config.provider.api_key = "secret-1234"
+        with patch("ghst.cli.GhstConfig.load", return_value=config):
+            main(["help", "settings"])
+        out = capsys.readouterr().out  # type: ignore[attr-defined]
+        for key in ("autocomplete_delay_ms", "history_source", "nl_hotkey"):
+            assert key in out
+        assert "secret" not in out and "…1234" in out
 
     def test_help_unknown_command(self, capsys: object) -> None:
-        main(["help", "nonexistent"])
+        with pytest.raises(SystemExit):
+            main(["help", "nonexistent"])
         captured = capsys.readouterr()  # type: ignore[attr-defined]
         assert "unknown" in captured.out.lower()
 
@@ -90,8 +145,8 @@ class TestSetGetReset:
             patch("ghst.cli.GhstConfig.load", return_value=config),
             patch("ghst.cli._send_reload"),
         ):
-            main(["set", "error_correction", "false"])
-        assert config.ui.error_correction is False
+            main(["set", "proactive_suggestions", "false"])
+        assert config.ui.proactive_suggestions is False
 
     def test_reset(self, capsys: object, tmp_path: Path) -> None:
         config = GhstConfig()
@@ -178,10 +233,10 @@ class TestConfigWriteToml:
     def test_write_with_non_default_ui(self, tmp_path: Path) -> None:
         config = GhstConfig()
         config.ui.autocomplete_delay_ms = 500
-        config.ui.error_correction = False
+        config.ui.capture_output = True
         config_path = tmp_path / "config.toml"
         config.write_toml(config_path)
 
         loaded = GhstConfig.load(config_path)
         assert loaded.ui.autocomplete_delay_ms == 500
-        assert loaded.ui.error_correction is False
+        assert loaded.ui.capture_output is True

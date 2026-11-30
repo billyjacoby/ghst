@@ -14,6 +14,7 @@ typeset -g __GHST_LOADED=1
 typeset -g __GHST_LAST_EXIT=0
 typeset -g __GHST_LAST_CMD=""
 typeset -g __GHST_CMD_COUNT=0
+typeset -gi __GHST_PTY_SEQ=0  # commands run under the output recorder
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -26,6 +27,7 @@ __ghst_get_history() {
 __ghst_request() {
     local json="$1"
     local timeout="${2:-10}"
+    [[ -S "$__GHST_SOCKET" ]] || { __ghst_restart_daemon; return 1; }
     if command -v socat &>/dev/null; then
         echo "$json" | socat -T "$timeout" - UNIX-CONNECT:"$__GHST_SOCKET" 2>/dev/null
     else
@@ -49,14 +51,38 @@ finally: s.close()
     fi
 }
 
+# Start the daemon again if it went away (idle timeout, crash, upgrade).
+# Rate-limited so a broken install doesn't spawn a process per keystroke.
+typeset -gi __GHST_LAST_RESTART=0
+__ghst_restart_daemon() {
+    zmodload -F zsh/datetime p:EPOCHSECONDS 2>/dev/null
+    (( EPOCHSECONDS - __GHST_LAST_RESTART < 10 )) && return
+    __GHST_LAST_RESTART=$EPOCHSECONDS
+    ghst start --quiet </dev/null &>/dev/null &!
+}
+
 # ── preexec hook — record last command ────────────────────────────────────────
 __ghst_preexec() {
     __GHST_LAST_CMD="$1"
+    __GHST_CAN_UNDO=0  # Ctrl+Z only undoes a generated command not yet run
+    # Under the recorder (capture_output), mark where this command's output
+    # starts; "S" for commands like ssh or vim whose output isn't worth keeping
+    if [[ -n "$GHST_PTY_OUT" ]]; then
+        (( __GHST_PTY_SEQ++ ))
+        local first="${${(z)1}[1]}"
+        if (( ${__GHST_CAPTURE_SKIP[(Ie)${first:t}]} )); then
+            print -n $'\e]6973;S\a'
+        else
+            print -n $'\e]6973;C\a'
+        fi
+    fi
 }
 
 # ── precmd hook — record exit status ─────────────────────────────────────────
 __ghst_precmd() {
     __GHST_LAST_EXIT=$?
+    # ...and where it ends, so the recorder can save it for the daemon
+    [[ -n "$GHST_PTY_OUT" ]] && print -n $'\e]6973;D;'"$__GHST_PTY_SEQ"$'\a'
 
     # Auto-reload check (every 30 commands)
     (( __GHST_CMD_COUNT++ ))
@@ -92,11 +118,11 @@ __ghst_cheat_sheet() {
   ┌─────────────────────────────────────────┐
   │  ghst shortcuts                         │
   │                                         │
-  │  Tab / →     Accept autocomplete        │
-  │  Shift+→     Accept one word            │
+  │  →           Accept next word or dir/   │
+  │  Cmd+→ / End Accept the whole thing     │
   │  Esc         Dismiss suggestion         │
-  │  Ctrl+G      Natural language command   │
-  │  Ctrl+R      Search history by intent   │
+  │  Cmd+I       Natural language command   │
+  │  (or Ctrl+G) describe it in English     │
   │  Ctrl+Z      Undo generated command     │
   │  Ctrl+/      This cheat sheet           │
   │                                         │
@@ -125,6 +151,6 @@ add-zsh-hook preexec __ghst_preexec
 add-zsh-hook precmd __ghst_precmd
 
 # ── Keybindings ──────────────────────────────────────────────────────────────
-bindkey '^_' __ghst_cheat_sheet  # Ctrl+/
+[[ -n "${__GHST_CHEAT_HOTKEY-^_}" ]] && bindkey "${__GHST_CHEAT_HOTKEY-^_}" __ghst_cheat_sheet
 
 fi  # end of __GHST_LOADED guard

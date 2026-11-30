@@ -6,13 +6,13 @@
 # User starts typing a git command
 $ git sta█
 
-# After 200ms pause, ghost text appears (dimmed/grey)
+# After a short pause (100ms; 50ms on longer lines), ghost text appears (dimmed/grey)
 $ git sta‹tus --short›
 
-# User presses Tab or → to accept the full suggestion
+# User presses Cmd+→ (or End, Ctrl+E) to accept the full suggestion
 $ git status --short█
 
-# Or presses → once to accept one word at a time
+# Or presses → to accept one word (or one path segment, up to a "/") at a time
 $ git status█ ‹--short›
 ```
 
@@ -28,7 +28,7 @@ $ git ‹add -p›
 # User ignores it and keeps typing — ghost text clears instantly
 $ git co█
 
-# New suggestion appears after 200ms pause
+# New suggestion appears after a short pause
 $ git co‹mmit -m ""›
 ```
 
@@ -57,7 +57,7 @@ $ cat access.log | grep 404 | █
 # LLM suggests a useful continuation
 $ cat access.log | grep 404 | ‹awk '{print $7}' | sort | uniq -c | sort -rn›
 
-# Tab to accept all, or → to accept word by word
+# Cmd+→ to accept all, or → to accept word by word
 ```
 
 ## Scenario 5: No suggestion warranted
@@ -86,7 +86,7 @@ $ cd ~/Docu█
 # Fresh prompt appears with ghost text IMMEDIATELY (before typing anything)
 $ ‹copilot --resume=64a11e60-0fe6-4517-9e1b-3675ac2cccf2›
 
-# Tab or → to accept, then Enter to run
+# Cmd+→ to accept, then Enter to run
 $ copilot --resume=64a11e60-0fe6-4517-9e1b-3675ac2cccf2█
 
 # Or start typing something else — ghost text clears instantly
@@ -168,15 +168,30 @@ $ █
 $ █
 ```
 
-## What happens under the hood (proactive suggestions) — NOT YET IMPLEMENTED
+## What happens under the hood (proactive suggestions)
 
-> **Status**: The daemon-side infrastructure exists (session buffer, proactive prompt,
-> `_handle_complete` detects proactive mode when `buffer=""` and `last_output` is present),
-> but the shell-side output capture is not implemented. See "Output capture mechanism" below.
-> Currently `preexec` only records the command name and `precmd` records exit status — no
-> output is captured or sent to the daemon.
+> **Status**: Implemented behind `capture_output` (off by default), with an output
+> recorder instead of the shell-side capture planned below. See "Output capture mechanism".
+> What actually happens:
+>
+> 1. `preexec` prints `OSC 6973;C` (or `OSC 6973;S` for a command in
+>    `proactive_capture_blocklist`) and counts the command in `__GHST_PTY_SEQ`.
+> 2. `precmd` prints `OSC 6973;D;<seq>`. The recorder strips both markers, cleans up the
+>    bytes in between (escape codes, `\r` redraws, full-screen apps dropped) and writes
+>    `<seq>\n<last 50 lines>` to `$GHST_PTY_OUT`.
+> 3. `zle-line-init` sends a `complete` request with an empty buffer, once per command,
+>    with `last_command`, `output_file` and `output_seq`. Typed requests carry the same
+>    fields.
+> 4. The daemon reads the file (waiting up to 300ms for the right `seq`), keeps the output
+>    only if the command failed (not by a signal, so Ctrl+C is ignored) or the output
+>    matches `_HINT_RE`, and puts its last 20 lines in the prompt. For FIM, that is the
+>    transcript after `$ <last command>`, and the model writes the next `$ ` line. A reply
+>    equal to the failed command is dropped.
+>
+> There is no shell-side heuristic and no prefetch in `precmd`; the request goes out as the
+> line editor starts, which in practice is the same moment.
 
-### Planned flow (when output capture is available)
+### Original plan
 
 ```
 Previous command finishes
@@ -267,7 +282,7 @@ User sees: $ ‹copilot --resume=64a11e60-...›
   │
   ▼
 Same accept/dismiss behavior as regular autocomplete:
-  ├── Tab or →     → accept into $BUFFER
+  ├── Cmd+→ / End  → accept into $BUFFER (→ one word at a time)
   ├── Any other key → clear ghost text, normal typing
   └── Esc           → dismiss
 ```
@@ -338,8 +353,8 @@ __ghst_self_insert (ZLE widget, bound to all printable chars via range binding)
   │   └── If BUFFER extends LAST_BUFFER and SUGGESTION starts with the extra chars,
   │       trim SUGGESTION and redraw — no API call needed
   ├── Adaptive debounce:
-  │   ├── ${#BUFFER} < 8 → delay = 200ms
-  │   └── ${#BUFFER} >= 8 → delay = 100ms
+  │   ├── ${#BUFFER} < 8 → delay = 100ms
+  │   └── ${#BUFFER} >= 8 → delay = 50ms
   └── exec {timer_fd}< <(sleep $delay && echo fire)
       zle -F $timer_fd __ghst_debounce_fired
         │
@@ -400,17 +415,28 @@ __ghst_self_insert (ZLE widget, bound to all printable chars via range binding)
         │
         ▼
   Next keystroke:
-  ├── → (right arrow) → __ghst_accept_suggestion: BUFFER+=$SUGGESTION, CURSOR=end
-  ├── Shift+→         → __ghst_accept_word: accept first word, redraw rest as ghost
-  ├── Tab              → accept if suggestion exists, else native zsh completion
+  ├── → (right arrow) → __ghst_accept_word: accept up to and including the next "/" or
+  │                     run of spaces, redraw the rest as ghost
+  ├── Shift+→         → __ghst_accept_suggestion: BUFFER+=$SUGGESTION, CURSOR=end
+  ├── Cmd+→ End ^E     → __ghst_accept_or_end: accept the suggestion, else end-of-line
+  ├── Tab              → clear ghost text, run the widget Tab had before ghst (accepts instead with tab_behavior = "accept")
   ├── Enter            → __ghst_line_finish: clear ghost, cancel debounce, accept-line
   ├── Backspace        → clear ghost, delete char, reschedule if len >= min_chars
   └── Any printable    → clear ghost, insert char, restart debounce cycle
 ```
 
-## Output capture mechanism (for proactive suggestions) — DEFERRED
+## Output capture mechanism (for proactive suggestions)
 
-> **Status**: Not implemented. The FIFO/tee approach described below was too invasive
+> **Status**: Implemented as an output recorder (`src/ghst/pty_wrap.py`), not with the
+> design below. With `capture_output` on, `ghst shell-init` first re-execs zsh under
+> `python -m ghst.pty_wrap`, a pty proxy like `script(1)`. Programs keep a real terminal
+> (colors, progress bars and `isatty` checks are unchanged), there are no per-command
+> processes, and it works in any terminal. The recorder sets `GHST_PTY_OUT` (the output
+> file) and `GHST_PTY_TTY`; a shell whose `$TTY` differs (tmux inside a recorded shell)
+> gets its own recorder. It adds about 10% to a flood of output (`seq 1 1000000`) and
+> nothing noticeable otherwise.
+>
+> History of the earlier attempt: the FIFO/tee approach described below was too invasive
 > on macOS zsh 5.9 — it created background processes that leaked job notifications
 > (`[1] done`, `[2] done`) on every command, and broke `exec zsh`. The mechanism was
 > removed entirely. Proactive suggestions require a non-invasive output capture approach
@@ -511,7 +537,7 @@ If none of these patterns match, the output is considered routine and no proacti
 ### Regular autocomplete (implemented)
 
 ```
-Keystroke → Adaptive debounce (200ms or 100ms)
+Keystroke → Adaptive debounce (100ms or 50ms)
     → Min chars check → zsocket connect (<1ms) → JSON send
     → Daemon cache check (<1ms)
     → LLM API call (200-500ms cloud, prompt cache hit: 100-250ms)
@@ -521,7 +547,7 @@ Total perceived latency: debounce + model inference time
 Target: ghost text appears within 300-600ms of pause
 ```
 
-### Proactive suggestions (not yet implemented — needs output capture)
+### Proactive suggestions (planned pipeline; see the status note above for what shipped)
 
 ```
 Command finishes → precmd fires → Heuristic check (<1ms)
@@ -539,12 +565,13 @@ Best case: ghost text appears WITH the prompt (zero delay)
 
 | Stage | Optimization |
 |---|---|
-| Keystroke → request | Adaptive debounce (200ms base, 100ms for long buffers); cancel stale in-flight requests via fd cleanup |
+| Keystroke → request | Adaptive debounce (100ms base, 50ms for long buffers); cancel stale in-flight requests via fd cleanup |
 | IPC | `zsocket` (native zsh socket) — no subprocess spawn per request |
 | Request → daemon | Unix socket IPC, <1ms |
 | Daemon → LLM | HTTP/2 connection pooling (skip TLS handshake), small prompt token budget |
 | Prompt prefix | Prompt caching (OpenAI auto-cache, Anthropic explicit `cache_control: ephemeral` + beta header) — ~50% TTFT reduction on cache hit |
-| LLM inference | Small/fast cloud model (`gpt-4o-mini`, `claude-haiku-4-5`), non-streaming |
+| LLM inference | Local base coder model with fill-in-the-middle (recommended: `Qwen2.5-Coder-1.5B-4bit` on oMLX, ~45ms), or a small cloud model; replies stop at the first newline |
+| History first | Best matching past command (atuin or zsh) is sent at once as a `partial` reply, before the model answers. The model's answer then replaces it only if it extends that command; a different guess is dropped |
 | Response → display | `zle -F` fd watcher, no polling; direct `/dev/tty` write |
 | Repeat requests | Response cache on `(buffer, cwd)`, ~60s TTL |
 | User types more | Prefix reuse — trim existing suggestion client-side, no new API call |
@@ -566,13 +593,14 @@ Three parameters significantly affect the quality and verbosity of autocomplete 
 |---|---|---|
 | Ghost text style | Dimmed/grey via ANSI escape codes (`\e[90m`) written directly to `/dev/tty` | Only approach that works on zsh 5.9 macOS — POSTDISPLAY doesn't interpret ANSI, BUFFER is empty in `zle -F` callbacks |
 | IPC mechanism | `zsh/net/socket` (`zsocket`) — native zsh Unix socket | No subprocess per keystroke; fd integrates directly with `zle -F` async watchers |
-| Accept full suggestion | → (right arrow) or Tab | Matches Fish, GitHub Copilot conventions; Tab falls back to native completion |
-| Accept word-by-word | Shift+→ (right arrow) | Lets user cherry-pick parts of a suggestion |
+| Accept full suggestion | Cmd+→, End, Ctrl+E (or Shift+→) | "Go to end of line" has nowhere to go while ghost text shows, so it takes the suggestion, as in fish and zsh-autosuggestions |
+| Tab | zsh completion (`tab_behavior = "complete"`, default) | People expect Tab to complete; `tab_behavior = "accept"` makes it accept the suggestion instead |
+| Accept word-by-word | → (right arrow) | One word, or one path segment up to a `/`, per press; lets the user take part of a suggestion |
 | Dismiss | Any non-accept key clears ghost text | Typing clears ghost text and starts a new cycle; no explicit Esc binding needed |
 | Debounce | `exec {fd}< <(sleep $delay && echo fire)` + `zle -F` | Process substitution timer avoids `sched` limitations; fd integrates with ZLE event loop |
-| Debounce timing | 200ms base / 100ms for long buffers (all configurable) | Adaptive — `__GHST_DELAY`, `__GHST_DELAY_SHORT`, `__GHST_DELAY_THRESHOLD` |
+| Debounce timing | 100ms base / 50ms for long buffers (all configurable) | Adaptive — `__GHST_DELAY`, `__GHST_DELAY_SHORT`, `__GHST_DELAY_THRESHOLD` |
 | Min chars | 3 (configurable via `__GHST_MIN_CHARS`) | Single-char suggestions are rarely useful |
-| Proactive on empty buffer | Planned but output capture not yet implemented | Requires non-invasive output capture (FIFO/tee approach was too invasive) |
+| Proactive on empty buffer | With `capture_output`: one request per command from `zle-line-init` | Output comes from the pty recorder; the daemon answers only when the output hints at a next command |
 | Completion spacing | `_ensure_leading_space()` in daemon for `-\|>&;<()` chars | LLMs sometimes omit leading spaces; heuristic adds them for flag/operator tokens |
 | Code fence removal | `_strip_code_fences()` regex in daemon | LLMs sometimes wrap responses in \`\`\`...\`\`\` blocks; regex unwraps them |
 | Prompt caching | Anthropic `cache_control: {"type": "ephemeral"}` on system prompt | ~50% TTFT reduction on cache hit; system prompt is stable across requests |

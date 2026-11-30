@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from pathlib import Path
+import tempfile
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -18,23 +18,16 @@ class TestDaemonIntegration:
     """Test the daemon's socket server with real asyncio connections."""
 
     @pytest.fixture
-    def config(self, tmp_path: Path) -> GhstConfig:
-        """Create a config pointing to a temp socket."""
-        config = GhstConfig()
-        # Use /tmp for socket to avoid AF_UNIX path length limit on macOS
-        import tempfile
-        sock_dir = Path(tempfile.mkdtemp(prefix="ghst-test-"))
-        config._test_socket_path = sock_dir / "test.sock"
-        config._test_pid_path = sock_dir / "test.pid"
-        return config
+    def daemon(self, monkeypatch: pytest.MonkeyPatch) -> GhstDaemon:
+        """A daemon whose socket, pid and lock live in a temp dir.
 
-    @pytest.fixture
-    def daemon(self, config: GhstConfig) -> GhstDaemon:
-        d = GhstDaemon(config)
-        # Override socket/pid paths
-        d.config.get_socket_path = lambda: config._test_socket_path  # type: ignore[attr-defined]
-        d.config.get_pid_path = lambda: config._test_pid_path  # type: ignore[attr-defined]
-        return d
+        Through XDG_RUNTIME_DIR rather than by patching the config object:
+        reload_config swaps in a freshly loaded config, and stop() would then
+        delete the real daemon's socket. The dir is short because AF_UNIX
+        paths are limited to about 104 bytes on macOS.
+        """
+        monkeypatch.setenv("XDG_RUNTIME_DIR", tempfile.mkdtemp(prefix="ghst-test-"))
+        return GhstDaemon(GhstConfig())
 
     @pytest.mark.asyncio
     async def test_daemon_handles_complete_request(self, daemon: GhstDaemon) -> None:
@@ -88,24 +81,6 @@ class TestDaemonIntegration:
             })
             assert result["type"] == "nl"
             assert result["command"] == "find . -name '*.py'"
-
-    @pytest.mark.asyncio
-    async def test_daemon_handles_error_correct(self, daemon: GhstDaemon) -> None:
-        mock_return = "git push origin main"
-        with patch.object(
-            daemon.llm, "complete",
-            new_callable=AsyncMock, return_value=mock_return,
-        ):
-            result = await daemon.handle_request({
-                "type": "error_correct",
-                "failed_command": "git pussh origin main",
-                "exit_status": 1,
-                "stderr": "git: 'pussh' is not a git command.",
-                "cwd": "/tmp",
-                "shell": "zsh",
-            })
-            assert result["type"] == "error_correct"
-            assert result["suggestion"] == "git push origin main"
 
     @pytest.mark.asyncio
     async def test_daemon_handles_proactive(self, daemon: GhstDaemon) -> None:

@@ -6,7 +6,8 @@ Loads settings from ~/.config/ghst/config.toml with env var overrides.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+import shutil
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -69,21 +70,74 @@ class UIConfig:
     autocomplete_delay_short_ms: int = 50
     autocomplete_delay_threshold: int = 8
     autocomplete_min_chars: int = 2
-    nl_hotkey: str = "^G"
-    history_search_hotkey: str = "^R"
+    # Space-separated keys. ^[[105;9u is Cmd+I as terminals send it once
+    # mapped (Rex, Ghostty, kitty "CSI u"); Ctrl+G works where it's free.
+    nl_hotkey: str = "^G ^[[105;9u"
+    # Unbound by default so Ctrl+R stays with atuin; set to "^R" to take it over
+    history_search_hotkey: str = ""
     cheat_sheet_hotkey: str = "^_"
+    # What Tab does while ghost text is showing: "complete" (zsh's own
+    # completion, always) or "accept" (take the suggestion)
+    tab_behavior: str = "complete"
     ghost_color: str = ""
     accent_color: str = ""
     success_color: str = ""
     warning_color: str = ""
     error_color: str = ""
-    history_search_limit: int = 500
-    error_correction: bool = True
     proactive_suggestions: bool = True
+    # Run the shell under ghst's output recorder so suggestions can use what
+    # the last command printed ("did you mean ...?"). Off by default: it puts
+    # a small process between the terminal and the shell
+    capture_output: bool = False
     proactive_output_lines: int = 50
     proactive_capture_blocklist: list[str] = field(
         default_factory=lambda: list(DEFAULT_CAPTURE_BLOCKLIST)
     )
+    # Autocomplete engine
+    # Where past commands come from: "auto" (atuin if installed, else zsh),
+    # "atuin", "zsh" or "off"
+    history_source: str = "auto"
+    # How ghost text is asked for: "chat" (instruction prompt), "fim"
+    # (fill-in-the-middle on a base coder model), or "auto" to pick by model
+    autocomplete_mode: str = "auto"
+    history_match_limit: int = 5
+    instant_history: bool = True
+    autocomplete_max_tokens: int = 32
+    autocomplete_timeout_ms: int = 3000
+    rate_limit_rpm: int = 240
+
+
+HISTORY_SOURCES = ("auto", "atuin", "zsh", "off")
+OPENAI_API_BASE = "https://api.openai.com/v1"
+
+
+def resolve_autocomplete_mode(config: GhstConfig) -> str:
+    """"fim" for a base (non-chat) coder model on a local server, else "chat"."""
+    if profile_id(config.provider) != "local":
+        return "chat"
+    mode = config.ui.autocomplete_mode
+    if mode in ("chat", "fim"):
+        return mode
+    model = config.provider.effective_autocomplete_model.lower()
+    is_base_coder = "coder" in model and not any(w in model for w in ("instruct", "chat", "-it"))
+    return "fim" if is_base_coder else "chat"
+
+
+def profile_id(provider: ProviderConfig) -> str:
+    """Which saved profile a provider config belongs to: local, openai, anthropic, chatgpt."""
+    if provider.name in ("chatgpt", "anthropic"):
+        return provider.name
+    base = provider.api_base_url.rstrip("/")
+    return "local" if base and base != OPENAI_API_BASE else "openai"
+
+
+def resolve_history_source(value: str) -> str:
+    """Turn the history_source setting into "atuin", "zsh" or "off"."""
+    if value not in HISTORY_SOURCES or value == "auto":
+        return "atuin" if shutil.which("atuin") else "zsh"
+    if value == "atuin" and not shutil.which("atuin"):
+        return "zsh"
+    return value
 
 
 @dataclass
@@ -91,6 +145,8 @@ class GhstConfig:
     provider: ProviderConfig = field(default_factory=ProviderConfig)
     ui: UIConfig = field(default_factory=UIConfig)
     config_path: Path = field(default_factory=_default_config_path)
+    # Last settings used with each provider, so switching back restores them
+    profiles: dict[str, ProviderConfig] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None = None) -> GhstConfig:
@@ -108,42 +164,35 @@ class GhstConfig:
         provider_raw = raw.get("provider", {})
         ui_raw = raw.get("ui", {})
 
-        provider = ProviderConfig(
-            name=provider_raw.get("name", "openai"),
-            api_key=provider_raw.get("api_key", ""),
-            api_base_url=provider_raw.get("api_base_url", ""),
-            model=provider_raw.get("model", "gpt-4o"),
-            autocomplete_model=provider_raw.get("autocomplete_model", ""),
-        )
+        provider = cls._provider_from(provider_raw)
+        profiles = {
+            pid: cls._provider_from(table)
+            for pid, table in raw.get("profiles", {}).items() if isinstance(table, dict)
+        }
 
         # Env var override for API key (highest priority)
         env_key = os.environ.get("GHST_API_KEY")
         if env_key:
             provider.api_key = env_key
 
-        ui = UIConfig(
-            autocomplete_delay_ms=ui_raw.get("autocomplete_delay_ms", 200),
-            autocomplete_delay_short_ms=ui_raw.get("autocomplete_delay_short_ms", 100),
-            autocomplete_delay_threshold=ui_raw.get("autocomplete_delay_threshold", 8),
-            autocomplete_min_chars=ui_raw.get("autocomplete_min_chars", 3),
-            nl_hotkey=ui_raw.get("nl_hotkey", "^G"),
-            history_search_hotkey=ui_raw.get("history_search_hotkey", "^R"),
-            cheat_sheet_hotkey=ui_raw.get("cheat_sheet_hotkey", "^_"),
-            ghost_color=ui_raw.get("ghost_color", ""),
-            accent_color=ui_raw.get("accent_color", ""),
-            success_color=ui_raw.get("success_color", ""),
-            warning_color=ui_raw.get("warning_color", ""),
-            error_color=ui_raw.get("error_color", ""),
-            history_search_limit=ui_raw.get("history_search_limit", 500),
-            error_correction=ui_raw.get("error_correction", True),
-            proactive_suggestions=ui_raw.get("proactive_suggestions", True),
-            proactive_output_lines=ui_raw.get("proactive_output_lines", 50),
-            proactive_capture_blocklist=ui_raw.get(
-                "proactive_capture_blocklist", list(DEFAULT_CAPTURE_BLOCKLIST)
-            ),
+        known = {f.name for f in fields(UIConfig)}
+        ui = UIConfig(**{k: v for k, v in ui_raw.items() if k in known})
+
+        return cls(provider=provider, ui=ui, config_path=config_path, profiles=profiles)
+
+    @staticmethod
+    def _provider_from(raw: dict[str, Any]) -> ProviderConfig:
+        return ProviderConfig(
+            name=raw.get("name", "openai"),
+            api_key=raw.get("api_key", ""),
+            api_base_url=raw.get("api_base_url", ""),
+            model=raw.get("model", "gpt-4o"),
+            autocomplete_model=raw.get("autocomplete_model", ""),
         )
 
-        return cls(provider=provider, ui=ui, config_path=config_path)
+    def save_profile(self) -> None:
+        """Remember the active provider's settings under its profile."""
+        self.profiles[profile_id(self.provider)] = replace(self.provider)
 
     # Map of flat key names to (section, field) for set/get/reset
     FLAT_KEYS: ClassVar[dict[str, tuple[str, str]]] = {
@@ -159,15 +208,22 @@ class GhstConfig:
         "nl_hotkey": ("ui", "nl_hotkey"),
         "history_search_hotkey": ("ui", "history_search_hotkey"),
         "cheat_sheet_hotkey": ("ui", "cheat_sheet_hotkey"),
+        "tab_behavior": ("ui", "tab_behavior"),
         "ghost_color": ("ui", "ghost_color"),
         "accent_color": ("ui", "accent_color"),
         "success_color": ("ui", "success_color"),
         "warning_color": ("ui", "warning_color"),
         "error_color": ("ui", "error_color"),
-        "history_search_limit": ("ui", "history_search_limit"),
-        "error_correction": ("ui", "error_correction"),
         "proactive_suggestions": ("ui", "proactive_suggestions"),
+        "capture_output": ("ui", "capture_output"),
         "proactive_output_lines": ("ui", "proactive_output_lines"),
+        "history_source": ("ui", "history_source"),
+        "autocomplete_mode": ("ui", "autocomplete_mode"),
+        "history_match_limit": ("ui", "history_match_limit"),
+        "instant_history": ("ui", "instant_history"),
+        "autocomplete_max_tokens": ("ui", "autocomplete_max_tokens"),
+        "autocomplete_timeout_ms": ("ui", "autocomplete_timeout_ms"),
+        "rate_limit_rpm": ("ui", "rate_limit_rpm"),
     }
 
     def get_flat(self, key: str) -> Any:
@@ -204,58 +260,45 @@ class GhstConfig:
         target.parent.mkdir(parents=True, exist_ok=True)
         esc = self._toml_escape
 
-        lines = ['[provider]']
-        lines.append(f'name = "{esc(self.provider.name)}"')
-        if self.provider.api_key:
-            lines.append(f'api_key = "{esc(self.provider.api_key)}"')
-        if self.provider.api_base_url:
-            lines.append(f'api_base_url = "{esc(self.provider.api_base_url)}"')
-        lines.append(f'model = "{esc(self.provider.model)}"')
-        if self.provider.autocomplete_model:
-            lines.append(f'autocomplete_model = "{esc(self.provider.autocomplete_model)}"')
+        env_key = os.environ.get("GHST_API_KEY", "")
+
+        def provider_lines(provider: ProviderConfig) -> list[str]:
+            out = [f'name = "{esc(provider.name)}"']
+            # A key from GHST_API_KEY stays in the environment, not the file
+            if provider.api_key and provider.api_key != env_key:
+                out.append(f'api_key = "{esc(provider.api_key)}"')
+            if provider.api_base_url:
+                out.append(f'api_base_url = "{esc(provider.api_base_url)}"')
+            out.append(f'model = "{esc(provider.model)}"')
+            if provider.autocomplete_model:
+                out.append(f'autocomplete_model = "{esc(provider.autocomplete_model)}"')
+            return out
+
+        lines = ['[provider]', *provider_lines(self.provider)]
 
         lines.append('')
         lines.append('[ui]')
         defaults = UIConfig()
-        if self.ui.autocomplete_delay_ms != defaults.autocomplete_delay_ms:
-            lines.append(f'autocomplete_delay_ms = {self.ui.autocomplete_delay_ms}')
-        if self.ui.autocomplete_delay_short_ms != defaults.autocomplete_delay_short_ms:
-            lines.append(
-                f'autocomplete_delay_short_ms = {self.ui.autocomplete_delay_short_ms}'
-            )
-        if self.ui.autocomplete_delay_threshold != defaults.autocomplete_delay_threshold:
-            lines.append(
-                f'autocomplete_delay_threshold = {self.ui.autocomplete_delay_threshold}'
-            )
-        if self.ui.autocomplete_min_chars != defaults.autocomplete_min_chars:
-            lines.append(f'autocomplete_min_chars = {self.ui.autocomplete_min_chars}')
-        if self.ui.nl_hotkey != defaults.nl_hotkey:
-            lines.append(f'nl_hotkey = "{esc(self.ui.nl_hotkey)}"')
-        if self.ui.history_search_hotkey != defaults.history_search_hotkey:
-            lines.append(f'history_search_hotkey = "{esc(self.ui.history_search_hotkey)}"')
-        if self.ui.error_correction != defaults.error_correction:
-            v = "true" if self.ui.error_correction else "false"
-            lines.append(f'error_correction = {v}')
-        if self.ui.proactive_suggestions != defaults.proactive_suggestions:
-            v = "true" if self.ui.proactive_suggestions else "false"
-            lines.append(f'proactive_suggestions = {v}')
-        if self.ui.proactive_output_lines != defaults.proactive_output_lines:
-            lines.append(f'proactive_output_lines = {self.ui.proactive_output_lines}')
-        if self.ui.ghost_color:
-            lines.append(f'ghost_color = "{esc(self.ui.ghost_color)}"')
-        if self.ui.accent_color:
-            lines.append(f'accent_color = "{esc(self.ui.accent_color)}"')
-        if self.ui.success_color:
-            lines.append(f'success_color = "{esc(self.ui.success_color)}"')
-        if self.ui.warning_color:
-            lines.append(f'warning_color = "{esc(self.ui.warning_color)}"')
-        if self.ui.error_color:
-            lines.append(f'error_color = "{esc(self.ui.error_color)}"')
-        if self.ui.history_search_limit != defaults.history_search_limit:
-            lines.append(f'history_search_limit = {self.ui.history_search_limit}')
+        for f in fields(UIConfig):
+            value = getattr(self.ui, f.name)
+            if value == getattr(defaults, f.name):
+                continue
+            if isinstance(value, bool):
+                lines.append(f"{f.name} = {'true' if value else 'false'}")
+            elif isinstance(value, int):
+                lines.append(f"{f.name} = {value}")
+            elif isinstance(value, str):
+                lines.append(f'{f.name} = "{esc(value)}"')
+            elif isinstance(value, list):
+                items = ", ".join(f'"{esc(str(v))}"' for v in value)
+                lines.append(f"{f.name} = [{items}]")
+
+        for pid, provider in sorted(self.profiles.items()):
+            lines += ['', f'[profiles.{pid}]', *provider_lines(provider)]
 
         lines.append('')
         target.write_text('\n'.join(lines), encoding='utf-8')
+        target.chmod(0o600)  # holds API keys
 
     def set_value(self, key: str, value: str) -> bool:
         """Set a config value by flat key and save to disk.
@@ -278,6 +321,8 @@ class GhstConfig:
             value_typed = value
 
         setattr(obj, field_name, value_typed)
+        if section == "provider" and field_name != "name":
+            self.save_profile()  # keep the provider's saved settings in step
         self.write_toml()
         return True
 
