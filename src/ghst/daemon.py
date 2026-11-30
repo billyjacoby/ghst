@@ -119,6 +119,14 @@ def _ensure_leading_space(buffer: str, suggestion: str) -> str:
 _FENCE_RE: re.Pattern[str] | None = None
 
 
+def _strip_code_fences(text: str) -> str:
+    """Remove markdown code fences that LLMs sometimes wrap responses in."""
+    global _FENCE_RE
+    if _FENCE_RE is None:
+        _FENCE_RE = re.compile(r"^```(?:\w*)\n?(.*?)```$", re.DOTALL)
+    m = _FENCE_RE.match(text.strip())
+    return m.group(1).strip() if m else text
+
 
 def _strip_echo(buffer: str, suggestion: str) -> str:
     """Drop text the model repeated from the buffer (small models do this)."""
@@ -166,15 +174,6 @@ async def _atuin_matches(buffer: str, cwd: str, limit: int = 8) -> list[str]:
         if cmd and "\n" not in cmd and cmd != buffer.strip() and cmd not in matches:
             matches.append(cmd[:200])
     return matches[:limit]
-
-
-def _strip_code_fences(text: str) -> str:
-    """Remove markdown code fences that LLMs sometimes wrap responses in."""
-    global _FENCE_RE
-    if _FENCE_RE is None:
-        _FENCE_RE = re.compile(r"^```(?:\w*)\n?(.*?)```$", re.DOTALL)
-    m = _FENCE_RE.match(text.strip())
-    return m.group(1).strip() if m else text
 
 
 # Output that points at a next command: "did you mean", "run `npm audit fix`"

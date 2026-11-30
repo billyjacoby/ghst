@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ghst.config import GhstConfig, ProviderConfig, profile_id
+from ghst.config import GhstConfig, ProviderConfig, profile_id, resolve_autocomplete_mode
 from ghst.picker import Option, pick
 
 LOCAL_DEFAULT_URL = "http://localhost:8000/v1"  # oMLX's default; Ollama is :11434/v1
@@ -97,14 +97,14 @@ def probe(config: GhstConfig) -> dict[str, Any]:
     return _with_client(config, lambda client: client.probe())
 
 
-def try_ghost_text(config: GhstConfig, buffer: str = "git pu") -> tuple[str, float, str]:
+def try_ghost_text(config: GhstConfig) -> tuple[str, float, str]:
     """One real ghost-text request. Returns (suggestion, milliseconds, error)."""
     from ghst.prompts import autocomplete_system, autocomplete_user
 
     messages = [
         {"role": "system", "content": autocomplete_system()},
         {"role": "user", "content": autocomplete_user(
-            buffer=buffer, cwd=os.getcwd(), history=["git status", "git commit -m 'wip'"],
+            buffer="git pu", cwd=os.getcwd(), history=["git status", "git commit -m 'wip'"],
         )},
     ]
 
@@ -145,17 +145,14 @@ def choose_models(config: GhstConfig) -> bool:
     pid = profile_id(provider)
     print("  Checking the server…")
     health = probe(config)
-    if not health.get("ok"):
-        print(f"  ✗ {health.get('url', '')}: {health.get('error', 'not reachable')}")
-        if not confirm("Type the model names yourself?", default=False):
-            return False
-        provider.autocomplete_model = ask("Ghost-text model", provider.effective_autocomplete_model)
-        provider.model = ask("Cmd+I model", provider.model)
-        return True
-
-    models = usable_models(pid, health.get("models", []))
+    models = usable_models(pid, health.get("models", [])) if health.get("ok") else []
     if not models:
-        print("  The server listed no models; type the names instead.")
+        if not health.get("ok"):
+            print(f"  ✗ {health.get('url', '')}: {health.get('error', 'not reachable')}")
+            if not confirm("Type the model names yourself?", default=False):
+                return False
+        else:
+            print("  The server listed no models; type the names instead.")
         provider.autocomplete_model = ask("Ghost-text model", provider.effective_autocomplete_model)
         provider.model = ask("Cmd+I model", provider.model)
         return True
@@ -290,8 +287,6 @@ def report(config: GhstConfig) -> None:
     pid = profile_id(provider)
     print(f"\n  ✓ {PROVIDER_LABELS[pid]}", end="")
     print(f" ({provider.api_base_url})" if pid == "local" else "")
-    from ghst.config import resolve_autocomplete_mode
-
     mode = "fill-in-the-middle" if resolve_autocomplete_mode(config) == "fim" else "chat"
     print(f"    ghost text: {provider.effective_autocomplete_model}  ({mode})")
     print(f"    Cmd+I:      {provider.model}")

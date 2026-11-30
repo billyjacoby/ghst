@@ -84,7 +84,7 @@ class TestHelp:
         captured = capsys.readouterr()  # type: ignore[attr-defined]
         assert "oMLX" in captured.out
 
-    def test_help_settings_lists_keys(self, capsys: object, tmp_path: Path) -> None:
+    def test_help_settings_lists_keys(self, capsys: object) -> None:
         config = GhstConfig()
         config.provider.api_key = "secret-1234"
         with patch("ghst.cli.GhstConfig.load", return_value=config):

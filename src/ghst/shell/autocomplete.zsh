@@ -251,7 +251,7 @@ __ghst_cancel_debounce() {
     fi
 }
 
-# ── Accept full suggestion (Tab) ────────────────────────────────────────────
+# ── Accept full suggestion ───────────────────────────────────────────────────
 __ghst_accept_suggestion() {
     if [[ -n "$__GHST_SUGGESTION" ]]; then
         __ghst_erase_ghost

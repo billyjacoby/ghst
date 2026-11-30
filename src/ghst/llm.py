@@ -374,10 +374,10 @@ class LLMClient:
 
     async def probe(self) -> dict[str, Any]:
         """Check that the LLM server answers and lists the configured models."""
-        provider = self.config.provider
-        base_url = provider.effective_api_base_url.rstrip("/")
         if self._is_chatgpt():
             return await self._probe_chatgpt()
+        provider = self.config.provider
+        base_url = provider.effective_api_base_url.rstrip("/")
         if self._is_anthropic():
             url = f"{base_url}/v1/models"
             headers = {"x-api-key": provider.api_key, "anthropic-version": "2023-06-01"}

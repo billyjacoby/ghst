@@ -14,16 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from ghst.config import GhstConfig, resolve_history_source
-
-
-def _strip_control_chars(s: str) -> str:
-    """Remove ANSI escape sequences and control characters from a string."""
-    # Strip ANSI escape sequences (e.g. ^[[C from arrow keys)
-    s = re.sub(r'\x1b\[[0-9;]*[a-zA-Z]', '', s)
-    # Strip any remaining control characters (except common whitespace)
-    s = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', s)
-    return s.strip()
+from ghst.config import GhstConfig, profile_id, resolve_history_source
 
 
 def _get_src_dir() -> str:
@@ -280,7 +271,9 @@ def _cmd_status(args: argparse.Namespace) -> None:
 
     health = _query_daemon_health(config) if running else None
     if health is None:
-        health = _probe(config)
+        from ghst.setup import probe
+
+        health = probe(config)
     _print_health(health, config)
 
 
@@ -301,13 +294,6 @@ def _query_daemon_health(config: GhstConfig) -> dict | None:
     except (OSError, json.JSONDecodeError):
         return None
     return health if health.get("type") == "health" else None
-
-
-def _probe(config: GhstConfig) -> dict:
-    """Check the LLM server from the CLI when the daemon can't."""
-    from ghst.setup import probe
-
-    return probe(config)
 
 
 def _print_health(health: dict, config: GhstConfig) -> None:
@@ -552,8 +538,10 @@ def _cmd_model(args: argparse.Namespace) -> None:
 
 def _cmd_model_list(args: argparse.Namespace) -> None:
     """Handle `ghst model list`."""
+    from ghst.setup import probe
+
     config = GhstConfig.load()
-    health = _probe(config)
+    health = probe(config)
     if not health.get("ok"):
         print(f"  ghst: {health.get('error', 'could not reach the server')}", file=sys.stderr)
         sys.exit(1)
@@ -591,7 +579,6 @@ def _cmd_provider(args: argparse.Namespace) -> None:
     """Handle `ghst provider`: choose and connect a provider, or show it."""
     config = GhstConfig.load()
     if not sys.stdin.isatty():
-        from ghst.config import profile_id
         from ghst.setup import PROVIDER_LABELS
 
         print(f"  provider: {PROVIDER_LABELS[profile_id(config.provider)]}")
@@ -657,16 +644,11 @@ def _cmd_logout(args: argparse.Namespace) -> None:
 
 # ── Help command ─────────────────────────────────────────────────────────────
 
-_B, _D, _C, _R = "\x1b[1m", "\x1b[2m", "\x1b[36m", "\x1b[0m"
-
-
 def _style(text: str) -> str:
     """Bold headings and cyan commands when printing to a terminal."""
-    if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
-        return re.sub(r"\{[bcd/]\}", "", text)
-    return (
-        text.replace("{b}", _B).replace("{c}", _C).replace("{d}", _D).replace("{/}", _R)
-    )
+    codes = {"b": "1", "c": "36", "d": "2", "/": "0"}
+    color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    return re.sub(r"\{([bcd/])\}", lambda m: f"\x1b[{codes[m[1]]}m" if color else "", text)
 
 
 HELP_TEXT = """\

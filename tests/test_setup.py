@@ -144,14 +144,12 @@ class TestSetupFlow:
         assert saved.provider.api_key == "omlx-key"
         assert saved.profiles["anthropic"].api_key == "ant-key"
 
-    def test_cancelled_model_pick_changes_nothing(self, env: dict[str, Any]) -> None:
+    def test_cancelled_model_pick_changes_nothing(
+        self, env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         config = GhstConfig.load(env["path"])
         env["answers"] = ["", ""]
-
-        def cancel(*_args: Any, **_kwargs: Any) -> None:
-            return None
-
-        setup.pick = cancel  # type: ignore[assignment]
+        monkeypatch.setattr(setup, "pick", lambda *_args, **_kwargs: None)
         assert not setup.setup_provider(config, "local")
         assert not env["path"].exists()
 

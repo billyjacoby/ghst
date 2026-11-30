@@ -109,16 +109,13 @@ def _pick_interactive(title: str, options: list[Option], default: int) -> int | 
         for pos in range(top, min(top + MAX_ROWS, len(visible))):
             option = options[visible[pos]]
             text = option.label + (f"  {option.hint}" if option.hint else "")
-            text = text[: width - 4]
+            rest = f"{_DIM}{text[len(option.label): width - 4]}{_RESET}"
             if pos == selected:
-                label = f"{_ACCENT}❯ {option.label}{_RESET}"
-                rest = text[len(option.label):]
-                lines.append(f"  {label}{_DIM}{rest}{_RESET}")
+                lines.append(f"  {_ACCENT}❯ {option.label}{_RESET}{rest}")
             else:
-                lines.append(f"    {option.label}{_DIM}{text[len(option.label):]}{_RESET}")
-        more = len(visible) - MAX_ROWS
+                lines.append(f"    {option.label}{rest}")
         footer = "↑/↓ move · type to filter · Enter select · Esc cancel"
-        if more > 0:
+        if len(visible) > MAX_ROWS:
             footer = f"{len(visible)} choices · " + footer
         lines.append(f"  {_DIM}{footer[: width - 2]}{_RESET}")
         if drawn:

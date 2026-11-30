@@ -115,12 +115,14 @@ OPENAI_API_BASE = "https://api.openai.com/v1"
 
 def resolve_autocomplete_mode(config: GhstConfig) -> str:
     """"fim" for a base (non-chat) coder model on a local server, else "chat"."""
+    if profile_id(config.provider) != "local":
+        return "chat"
     mode = config.ui.autocomplete_mode
     if mode in ("chat", "fim"):
-        return mode if profile_id(config.provider) == "local" else "chat"
+        return mode
     model = config.provider.effective_autocomplete_model.lower()
     is_base_coder = "coder" in model and not any(w in model for w in ("instruct", "chat", "-it"))
-    return "fim" if is_base_coder and profile_id(config.provider) == "local" else "chat"
+    return "fim" if is_base_coder else "chat"
 
 
 def profile_id(provider: ProviderConfig) -> str:

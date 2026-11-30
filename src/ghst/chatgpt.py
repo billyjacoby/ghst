@@ -509,9 +509,9 @@ async def stream_response(
             kind = event.get("type", "")
             if kind == "response.output_text.delta":
                 text += event.get("delta", "")
-                line = text.lstrip("\n")
-                if single_line and ("\n" in line or (max_chars and len(line) >= max_chars)):
-                    return line.split("\n", 1)[0][: max_chars or None]
+                shown = text.lstrip("\n")
+                if single_line and ("\n" in shown or (max_chars and len(shown) >= max_chars)):
+                    return shown.split("\n", 1)[0][: max_chars or None]
             elif kind == "response.completed":
                 return text
             elif kind in ("response.failed", "error"):
