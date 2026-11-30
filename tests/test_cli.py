@@ -23,6 +23,21 @@ class TestShellInit:
             assert "__GHST_SOCKET" in captured.out
             assert "ghst start" in captured.out
 
+    @pytest.mark.parametrize(("behavior", "flag"), [
+        ("complete", 0), ("accept", 1), ("nonsense", 0),
+    ])
+    def test_shell_init_exports_tab_behavior(
+        self, capsys: pytest.CaptureFixture[str], behavior: str, flag: int,
+    ) -> None:
+        config = GhstConfig()
+        config.ui.tab_behavior = behavior
+        with patch("ghst.cli.GhstConfig.load", return_value=config):
+            main(["shell-init", "zsh"])
+        assert f"typeset -gi __GHST_TAB_ACCEPT={flag}" in capsys.readouterr().out
+
+    def test_tab_completes_by_default(self) -> None:
+        assert GhstConfig().ui.tab_behavior == "complete"
+
     def test_shell_init_unsupported_shell(self) -> None:
         with pytest.raises(SystemExit):
             main(["shell-init", "bash"])  # type: ignore[arg-type]

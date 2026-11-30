@@ -164,7 +164,13 @@ __ghst_on_response() {
     local extra="${BUFFER:${#__GHST_REQ_BUFFER}}"
     [[ "${suggestion:0:${#extra}}" == "$extra" ]] || return
     suggestion="${suggestion:${#extra}}"
-    [[ -z "$suggestion" || "$suggestion" == "$__GHST_SUGGESTION" ]] && return
+    [[ -z "$suggestion" ]] && return
+    if [[ "$suggestion" == "$__GHST_SUGGESTION" ]]; then
+        # Already on screen (e.g. kept while typing through it); still note
+        # that it is a history match, so the model's answer can't replace it
+        (( partial )) && __GHST_FROM_HISTORY=1
+        return
+    fi
     # A command from your history beats a guess: the model may only extend it
     if (( __GHST_FROM_HISTORY && ! partial )) && [[ -n "$__GHST_SUGGESTION" ]]; then
         [[ "$suggestion" == "$__GHST_SUGGESTION"* ]] || return
@@ -288,12 +294,30 @@ __ghst_accept_word() {
     fi
 }
 
-# ── Tab: accept or native complete ───────────────────────────────────────────
+# ── Tab: zsh completion, or accept with tab_behavior = "accept" ──────────────
 __ghst_tab_accept() {
-    if [[ -n "$__GHST_SUGGESTION" ]]; then
+    if (( __GHST_TAB_ACCEPT )) && [[ -n "$__GHST_SUGGESTION" ]]; then
+        __ghst_accept_suggestion
+        return
+    fi
+    # Take the ghost text off the screen (and drop a reply still on its way)
+    # so it can't draw over the completion menu
+    __ghst_clear_suggestion
+    __ghst_cancel_debounce
+    if [[ -n "$__GHST_RESPONSE_FD" ]]; then
+        zle -F $__GHST_RESPONSE_FD 2>/dev/null
+        { exec {__GHST_RESPONSE_FD}<&- } 2>/dev/null
+        __GHST_RESPONSE_FD=""
+    fi
+    zle "${__GHST_TAB_WIDGET:-expand-or-complete}"
+}
+
+# ── End of line: take the whole suggestion (Cmd+→, End, Ctrl+E) ──────────────
+__ghst_accept_or_end() {
+    if [[ -n "$__GHST_SUGGESTION" ]] && (( CURSOR == ${#BUFFER} )); then
         __ghst_accept_suggestion
     else
-        zle expand-or-complete
+        zle .end-of-line
     fi
 }
 
@@ -346,6 +370,7 @@ zle -N __ghst_backward_delete
 zle -N __ghst_accept_suggestion
 zle -N __ghst_accept_word
 zle -N __ghst_tab_accept
+zle -N __ghst_accept_or_end
 zle -N __ghst_line_finish
 zle -N __ghst_dismiss
 zle -N __ghst_on_response
@@ -356,6 +381,15 @@ bindkey '^?' __ghst_backward_delete              # Backspace
 bindkey '^[[C' __ghst_accept_word                # Right arrow — accept one word or path segment
 bindkey '^[OC' __ghst_accept_word                # Right arrow (application mode)
 bindkey '^[[1;2C' __ghst_accept_suggestion       # Shift+Right — accept full
+# Tab runs whatever Tab did before ghst loaded (fzf-tab, menu-select, ...)
+if [[ -z "$__GHST_TAB_WIDGET" ]]; then
+    __GHST_TAB_WIDGET="${$(bindkey '^I')##* }"
+    [[ "$__GHST_TAB_WIDGET" == (__ghst_*|undefined-key|) ]] && __GHST_TAB_WIDGET=expand-or-complete
+fi
 bindkey '\t' __ghst_tab_accept                   # Tab
+for __ghst_key in '^E' '^[[F' '^[OF' '^[[4~' '^[[8~' '^[[1;9C'; do  # Ctrl+E, End, Cmd+→
+    bindkey "$__ghst_key" __ghst_accept_or_end
+done
+unset __ghst_key
 bindkey '^M' __ghst_line_finish                  # Enter
 bindkey '\e' __ghst_dismiss                      # Esc — dismiss suggestion

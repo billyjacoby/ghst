@@ -91,7 +91,8 @@ def _shell_init_zsh(config: GhstConfig) -> None:
         f" __GHST_HISTORY_LIMIT={int(ui.history_match_limit)}\n"
         f"typeset -g __GHST_NL_HOTKEY={q(ui.nl_hotkey)}"
         f" __GHST_HISTORY_HOTKEY={q(ui.history_search_hotkey)}"
-        f" __GHST_CHEAT_HOTKEY={q(ui.cheat_sheet_hotkey)}"
+        f" __GHST_CHEAT_HOTKEY={q(ui.cheat_sheet_hotkey)}\n"
+        f"typeset -gi __GHST_TAB_ACCEPT={int(ui.tab_behavior == 'accept')}"
     )
 
     print(f'''# ghst — AI-powered shell plugin
@@ -405,7 +406,7 @@ def _cmd_init(args: argparse.Namespace) -> None:
         print("  ⚠ Could not connect to daemon — run 'ghst start' manually")
 
     print("\n  You're all set! Open a new shell and start typing.\n")
-    print("    → Autocomplete appears as ghost text (Tab accepts it, → one word at a time)")
+    print("    → Autocomplete appears as ghost text (→ takes a word, Cmd+→ or End all of it)")
     print("    → Press Cmd+I (or Ctrl+G) to describe a command in English")
     print("    → Press Ctrl+R to search history in plain English")
     print("    → Run `ghst status` to check daemon health")
@@ -674,10 +675,11 @@ HELP_TEXT = """\
     {c}ghst start{/} · {c}ghst stop{/}    Usually automatic; the shell starts it
 
   {b}At the prompt{/}
-    Tab       accept the suggestion       →         accept the next word or dir/
-    Esc       dismiss                     Cmd+I     describe a command in English
-                                          {d}(Ctrl+G too, where the terminal doesn't take it){/}
-    Ctrl+Z    undo a generated command    Ctrl+/    cheat sheet
+    →         accept the next word or dir/  Cmd+→     accept it all {d}(End, Ctrl+E too){/}
+    Tab       zsh completion                Esc       dismiss
+    Cmd+I     describe a command in English {d}(Ctrl+G too, where the terminal doesn't take it){/}
+    Ctrl+Z    undo a generated command      Ctrl+/    cheat sheet
+    {d}ghst set tab_behavior accept makes Tab accept the suggestion instead{/}
 
   {d}ghst help <command> for details. Config: ~/.config/ghst/config.toml{/}
 """
@@ -766,6 +768,7 @@ SETTINGS_HELP: list[tuple[str, list[tuple[str, str]]]] = [
         ("autocomplete_max_tokens", "longest suggestion, in tokens"),
         ("autocomplete_timeout_ms", "give up on a suggestion after this long"),
         ("ghost_color", "ghost text colour: 256-colour index or #rrggbb"),
+        ("tab_behavior", "Tab while ghost text shows: complete (zsh's own) or accept"),
     ]),
     ("History", [
         ("history_source", "past commands from: auto, atuin, zsh, or off"),

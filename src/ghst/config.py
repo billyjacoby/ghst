@@ -76,6 +76,9 @@ class UIConfig:
     # Unbound by default so Ctrl+R stays with atuin; set to "^R" to take it over
     history_search_hotkey: str = ""
     cheat_sheet_hotkey: str = "^_"
+    # What Tab does while ghost text is showing: "complete" (zsh's own
+    # completion, always) or "accept" (take the suggestion)
+    tab_behavior: str = "complete"
     ghost_color: str = ""
     accent_color: str = ""
     success_color: str = ""
@@ -201,6 +204,7 @@ class GhstConfig:
         "nl_hotkey": ("ui", "nl_hotkey"),
         "history_search_hotkey": ("ui", "history_search_hotkey"),
         "cheat_sheet_hotkey": ("ui", "cheat_sheet_hotkey"),
+        "tab_behavior": ("ui", "tab_behavior"),
         "ghost_color": ("ui", "ghost_color"),
         "accent_color": ("ui", "accent_color"),
         "success_color": ("ui", "success_color"),

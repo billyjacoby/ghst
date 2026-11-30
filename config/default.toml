@@ -54,6 +54,11 @@ autocomplete_timeout_ms = 3000
 # Most model requests per minute
 rate_limit_rpm = 240
 
+# What Tab does while ghost text is showing: "complete" runs zsh's own
+# completion, as it always does; "accept" takes the suggestion.
+# → takes one word; Cmd+→, End, Ctrl+E or Shift+→ take the whole suggestion.
+tab_behavior = "complete"
+
 # Hotkeys for the natural language command prompt (space-separated).
 # ^[[105;9u is Cmd+I once the terminal is mapped to send it (see README).
 nl_hotkey = "^G ^[[105;9u"

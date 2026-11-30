@@ -9,7 +9,7 @@ $ git sta█
 # After a short pause (100ms; 50ms on longer lines), ghost text appears (dimmed/grey)
 $ git sta‹tus --short›
 
-# User presses Tab to accept the full suggestion
+# User presses Cmd+→ (or End, Ctrl+E) to accept the full suggestion
 $ git status --short█
 
 # Or presses → to accept one word (or one path segment, up to a "/") at a time
@@ -57,7 +57,7 @@ $ cat access.log | grep 404 | █
 # LLM suggests a useful continuation
 $ cat access.log | grep 404 | ‹awk '{print $7}' | sort | uniq -c | sort -rn›
 
-# Tab to accept all, or → to accept word by word
+# Cmd+→ to accept all, or → to accept word by word
 ```
 
 ## Scenario 5: No suggestion warranted
@@ -86,7 +86,7 @@ $ cd ~/Docu█
 # Fresh prompt appears with ghost text IMMEDIATELY (before typing anything)
 $ ‹copilot --resume=64a11e60-0fe6-4517-9e1b-3675ac2cccf2›
 
-# Tab to accept, then Enter to run
+# Cmd+→ to accept, then Enter to run
 $ copilot --resume=64a11e60-0fe6-4517-9e1b-3675ac2cccf2█
 
 # Or start typing something else — ghost text clears instantly
@@ -267,7 +267,7 @@ User sees: $ ‹copilot --resume=64a11e60-...›
   │
   ▼
 Same accept/dismiss behavior as regular autocomplete:
-  ├── Tab          → accept into $BUFFER (→ one word at a time)
+  ├── Cmd+→ / End  → accept into $BUFFER (→ one word at a time)
   ├── Any other key → clear ghost text, normal typing
   └── Esc           → dismiss
 ```
@@ -403,7 +403,8 @@ __ghst_self_insert (ZLE widget, bound to all printable chars via range binding)
   ├── → (right arrow) → __ghst_accept_word: accept up to and including the next "/" or
   │                     run of spaces, redraw the rest as ghost
   ├── Shift+→         → __ghst_accept_suggestion: BUFFER+=$SUGGESTION, CURSOR=end
-  ├── Tab              → accept if suggestion exists, else native zsh completion
+  ├── Cmd+→ End ^E     → __ghst_accept_or_end: accept the suggestion, else end-of-line
+  ├── Tab              → clear ghost text, run the widget Tab had before ghst (accepts instead with tab_behavior = "accept")
   ├── Enter            → __ghst_line_finish: clear ghost, cancel debounce, accept-line
   ├── Backspace        → clear ghost, delete char, reschedule if len >= min_chars
   └── Any printable    → clear ghost, insert char, restart debounce cycle
@@ -568,7 +569,8 @@ Three parameters significantly affect the quality and verbosity of autocomplete 
 |---|---|---|
 | Ghost text style | Dimmed/grey via ANSI escape codes (`\e[90m`) written directly to `/dev/tty` | Only approach that works on zsh 5.9 macOS — POSTDISPLAY doesn't interpret ANSI, BUFFER is empty in `zle -F` callbacks |
 | IPC mechanism | `zsh/net/socket` (`zsocket`) — native zsh Unix socket | No subprocess per keystroke; fd integrates directly with `zle -F` async watchers |
-| Accept full suggestion | Tab (or Shift+→) | Tab falls back to native completion when there is no suggestion |
+| Accept full suggestion | Cmd+→, End, Ctrl+E (or Shift+→) | "Go to end of line" has nowhere to go while ghost text shows, so it takes the suggestion, as in fish and zsh-autosuggestions |
+| Tab | zsh completion (`tab_behavior = "complete"`, default) | People expect Tab to complete; `tab_behavior = "accept"` makes it accept the suggestion instead |
 | Accept word-by-word | → (right arrow) | One word, or one path segment up to a `/`, per press; lets the user take part of a suggestion |
 | Dismiss | Any non-accept key clears ghost text | Typing clears ghost text and starts a new cycle; no explicit Esc binding needed |
 | Debounce | `exec {fd}< <(sleep $delay && echo fire)` + `zle -F` | Process substitution timer avoids `sched` limitations; fd integrates with ZLE event loop |
