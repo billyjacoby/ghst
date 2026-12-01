@@ -54,8 +54,9 @@ def _shell_init_zsh(config: GhstConfig) -> None:
     # Find the bin directory containing the ghst entry point
     bin_dir = str(Path(shutil.which("ghst") or sys.argv[0]).resolve().parent)
 
-    ghost_esc = _color_esc(config.ui.ghost_color)
-    ghost_export = f'\nexport __GHST_GHOST_ESC=$\'{ghost_esc}\'' if ghost_esc else ""
+    # zle draws the ghost text, so it takes a highlight spec: fg=243 or fg=#767676
+    ghost = config.ui.ghost_color.strip()
+    ghost_export = f"\nexport __GHST_GHOST_HL=fg={ghost}" if _color_esc(ghost) else ""
 
     # UI color exports
     color_exports = ""
@@ -288,10 +289,11 @@ def _cmd_status(args: argparse.Namespace) -> None:
     else:
         print("  daemon:     not running")
 
-    print(
-        f"  provider:   {config.provider.name} "
-        f"({config.provider.effective_autocomplete_model})"
-    )
+    from ghst.setup import PROVIDER_LABELS, profile_id
+
+    print(f"  provider:   {PROVIDER_LABELS[profile_id(config.provider)]}")
+    print(f"  models:     ghost text {config.provider.effective_autocomplete_model}, "
+          f"Cmd+I {config.provider.model}")
     print(f"  config:     {config.config_path}")
     print(f"  socket:     {config.get_socket_path()}")
 
@@ -404,14 +406,14 @@ def _cmd_init(args: argparse.Namespace) -> None:
             print(f"\n  Then restart your shell or run: exec {shell}\n")
 
     # Step 2: Configure provider (keeps the rest of an existing config)
-    from ghst.setup import setup_provider
+    from ghst.setup import PROVIDER_LABELS, profile_id, setup_provider
 
     print()
     config = GhstConfig.load()
     if not setup_provider(config):
         print("  Provider not set up; run `ghst provider` later.")
         return
-    provider = config.provider.name
+    provider = PROVIDER_LABELS[profile_id(config.provider)]
     ac_model = config.provider.effective_autocomplete_model
 
     # Step 3: Verify connection
@@ -703,10 +705,10 @@ HELP_TEXT = """\
 
   {b}At the prompt{/}
     →         accept the next word or dir/  Cmd+→     accept it all {d}(End, Ctrl+E too){/}
-    Tab       zsh completion                Esc       dismiss
+    Tab       complete, or accept if none   Esc       dismiss
     Cmd+I     describe a command in English {d}(Ctrl+G too, where the terminal doesn't take it){/}
     Ctrl+Z    undo a generated command      Ctrl+/    cheat sheet
-    {d}ghst set tab_behavior accept makes Tab accept the suggestion instead{/}
+    {d}ghst set tab_behavior accept makes Tab always accept the suggestion{/}
 
   {d}ghst help <command> for details. Config: ~/.config/ghst/config.toml{/}
 """
@@ -795,7 +797,7 @@ SETTINGS_HELP: list[tuple[str, list[tuple[str, str]]]] = [
         ("autocomplete_max_tokens", "longest suggestion, in tokens"),
         ("autocomplete_timeout_ms", "give up on a suggestion after this long"),
         ("ghost_color", "ghost text colour: 256-colour index or #rrggbb"),
-        ("tab_behavior", "Tab while ghost text shows: complete (zsh's own) or accept"),
+        ("tab_behavior", "Tab with ghost text: complete (accepts if nothing completes) or accept"),
         ("capture_output", "let suggestions see the last command's output (new tabs)"),
     ]),
     ("History", [

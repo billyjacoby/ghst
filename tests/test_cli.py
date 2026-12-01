@@ -35,6 +35,24 @@ class TestShellInit:
             main(["shell-init", "zsh"])
         assert f"typeset -gi __GHST_TAB_ACCEPT={flag}" in capsys.readouterr().out
 
+    @pytest.mark.parametrize(("color", "export"), [
+        ("#767676", "__GHST_GHOST_HL=fg=#767676"),
+        (" 243 ", "__GHST_GHOST_HL=fg=243"),
+        ("grey; rm -rf ~", None),
+    ])
+    def test_shell_init_exports_ghost_highlight(
+        self, capsys: pytest.CaptureFixture[str], color: str, export: str | None,
+    ) -> None:
+        config = GhstConfig()
+        config.ui.ghost_color = color
+        with patch("ghst.cli.GhstConfig.load", return_value=config):
+            main(["shell-init", "zsh"])
+        out = capsys.readouterr().out
+        if export:
+            assert f"export {export}\n" in out
+        else:
+            assert "export __GHST_GHOST_HL" not in out
+
     def test_shell_init_runs_under_recorder_only_when_asked(
         self, capsys: pytest.CaptureFixture[str], tmp_path: Path,
     ) -> None:

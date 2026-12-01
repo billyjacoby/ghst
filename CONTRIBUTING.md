@@ -5,10 +5,9 @@ Thanks for your interest in contributing! Here's how to get started.
 ## Development Setup
 
 ```bash
-git clone https://github.com/insprd/ghst.git
+git clone https://github.com/billyjacoby/ghst.git
 cd ghst
-uv venv && source .venv/bin/activate
-uv pip install -e ".[dev]"
+uv sync --extra dev
 ```
 
 ## Running Tests and Checks
