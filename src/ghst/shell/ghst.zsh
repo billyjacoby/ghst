@@ -114,6 +114,7 @@ __ghst_check_reload() {
 
 # ── Cheat sheet widget (Ctrl+/) ─────────────────────────────────────────────
 __ghst_cheat_sheet() {
+    __ghst_clear_suggestion 2>/dev/null
     POSTDISPLAY=$'\n'"$(cat <<'EOF'
   ┌─────────────────────────────────────────┐
   │  ghst shortcuts                         │

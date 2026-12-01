@@ -1,5 +1,5 @@
 # autocomplete.zsh — ZLE ghost text widget
-# Inline suggestions rendered via direct terminal escape codes
+# Inline suggestions drawn by zle itself: POSTDISPLAY, dimmed with region_highlight
 
 # ── State ────────────────────────────────────────────────────────────────────
 typeset -g __GHST_SUGGESTION=""
@@ -18,23 +18,27 @@ typeset -gi __GHST_DELAY=${__GHST_DELAY:-100}
 typeset -gi __GHST_DELAY_SHORT=${__GHST_DELAY_SHORT:-50}
 typeset -gi __GHST_DELAY_THRESHOLD=${__GHST_DELAY_THRESHOLD:-8}
 typeset -gi __GHST_MIN_CHARS=${__GHST_MIN_CHARS:-2}
-typeset -g  __GHST_GHOST_ESC=${__GHST_GHOST_ESC:-$'\e[38;5;243m'}
+typeset -g  __GHST_GHOST_HL=${__GHST_GHOST_HL:-fg=243}
 
-# ── Erase ghost text from terminal ───────────────────────────────────────────
+# ── Ghost text ───────────────────────────────────────────────────────────────
+# The suggestion is POSTDISPLAY (text zle shows after the buffer but doesn't
+# edit), so zle wraps, scrolls and erases it like the rest of the line.
+# Highlight offsets count from the start of BUFFER, so the ghost text starts
+# at ${#BUFFER}: redraw after any change to the buffer. Callers run zle -R
+# after drawing when they aren't about to return to zle.
 __ghst_erase_ghost() {
     if (( __GHST_GHOST_VISIBLE )); then
-        echo -n $'\e[0K' > /dev/tty
+        POSTDISPLAY=""
+        region_highlight=("${(@)region_highlight:#*memo=ghst}")
         __GHST_GHOST_VISIBLE=0
     fi
 }
 
-# ── Draw ghost text at cursor position ───────────────────────────────────────
 __ghst_draw_ghost() {
     if [[ -n "$__GHST_SUGGESTION" ]]; then
-        # Save cursor, print gray text, restore cursor
-        # Uses 256-color 243 instead of \e[90m (bright black) which is
-        # theme-dependent and invisible in some terminals (e.g. Ghostty)
-        echo -n $'\e7'"${__GHST_GHOST_ESC}${__GHST_SUGGESTION}"$'\e[0m\e8' > /dev/tty
+        POSTDISPLAY="$__GHST_SUGGESTION"
+        region_highlight=("${(@)region_highlight:#*memo=ghst}"
+            "${#BUFFER} $(( ${#BUFFER} + ${#POSTDISPLAY} )) $__GHST_GHOST_HL memo=ghst")
         __GHST_GHOST_VISIBLE=1
     fi
 }
@@ -189,8 +193,8 @@ __ghst_on_response() {
     __GHST_FROM_HISTORY=$partial
     __GHST_SUGGESTION="$suggestion"
     __GHST_LAST_BUFFER="$BUFFER"
-    zle -R
     __ghst_draw_ghost
+    zle -R
 }
 
 # ── Debounce ─────────────────────────────────────────────────────────────────
@@ -296,7 +300,6 @@ __ghst_accept_word() {
         CURSOR=${#BUFFER}
         __GHST_SUGGESTION="${__GHST_SUGGESTION:${#piece}}"
         __GHST_LAST_BUFFER="$BUFFER"
-        zle -R
         __ghst_draw_ghost
     else
         zle forward-char
@@ -304,11 +307,19 @@ __ghst_accept_word() {
 }
 
 # ── Tab: zsh completion, or accept with tab_behavior = "accept" ──────────────
+# Completion runs first; when it finds nothing for the word, Tab takes the
+# whole suggestion instead (zsh reports the match count to comppostfuncs)
+__ghst_note_matches() {
+    __GHST_TAB_MATCHES=${compstate[nmatches]:-0}
+    (( __GHST_TAB_MATCHES )) || compstate[list]=''  # no "no matches" message
+}
+
 __ghst_tab_accept() {
     if (( __GHST_TAB_ACCEPT )) && [[ -n "$__GHST_SUGGESTION" ]]; then
         __ghst_accept_suggestion
         return
     fi
+    local suggestion="$__GHST_SUGGESTION" before="$BUFFER"
     # Take the ghost text off the screen (and drop a reply still on its way)
     # so it can't draw over the completion menu
     __ghst_clear_suggestion
@@ -318,7 +329,20 @@ __ghst_tab_accept() {
         { exec {__GHST_RESPONSE_FD}<&- } 2>/dev/null
         __GHST_RESPONSE_FD=""
     fi
+    if [[ -z "$suggestion" ]]; then
+        zle "${__GHST_TAB_WIDGET:-expand-or-complete}"
+        return
+    fi
+    setopt localoptions nobeep
+    typeset -gi __GHST_TAB_MATCHES=-1  # stays -1 if completion never ran
+    typeset -ga comppostfuncs
+    comppostfuncs+=(__ghst_note_matches)
     zle "${__GHST_TAB_WIDGET:-expand-or-complete}"
+    comppostfuncs=("${(@)comppostfuncs:#__ghst_note_matches}")
+    if (( __GHST_TAB_MATCHES == 0 )) && [[ "$BUFFER" == "$before" ]]; then
+        __GHST_SUGGESTION="$suggestion"
+        __ghst_accept_suggestion
+    fi
 }
 
 # ── End of line: take the whole suggestion (Cmd+→, End, Ctrl+E) ──────────────
@@ -339,10 +363,9 @@ __ghst_self_insert() {
         __GHST_SUGGESTION="${__GHST_SUGGESTION:1}"
         __GHST_LAST_BUFFER="$BUFFER"
         if [[ -n "$__GHST_SUGGESTION" ]]; then
-            zle -R
             __ghst_draw_ghost
         else
-            __GHST_GHOST_VISIBLE=0
+            __ghst_erase_ghost
             __ghst_schedule_complete
         fi
         return
@@ -386,6 +409,20 @@ __ghst_line_init() {
     __ghst_send_request "" 0
 }
 
+# ── Ctrl+C: don't leave the ghost text in the scrollback ─────────────────────
+# Ctrl+C at the prompt is a signal, not a key zle passes to a widget, so this
+# takes a TRAPINT (unless the user has their own) and passes the signal on
+if (( ! ${+functions[TRAPINT]} )); then
+    TRAPINT() {
+        zle && (( __GHST_GHOST_VISIBLE )) && zle __ghst_interrupt
+        return $(( 128 + $1 ))
+    }
+fi
+__ghst_interrupt() {
+    __ghst_clear_suggestion
+    zle -R
+}
+
 # ── Register widgets ─────────────────────────────────────────────────────────
 zle -N __ghst_self_insert
 zle -N __ghst_backward_delete
@@ -395,6 +432,7 @@ zle -N __ghst_tab_accept
 zle -N __ghst_accept_or_end
 zle -N __ghst_line_finish
 zle -N __ghst_dismiss
+zle -N __ghst_interrupt
 zle -N __ghst_on_response
 autoload -Uz add-zle-hook-widget
 add-zle-hook-widget line-init __ghst_line_init

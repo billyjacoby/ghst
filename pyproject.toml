@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "ghst"
 version = "0.5.0"
-description = "AI-powered shell plugin — ghost-text autocomplete, natural language commands, error correction, and history search"
+description = "AI-powered shell plugin — ghost-text autocomplete, natural language commands, output-aware fixes, and history search"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

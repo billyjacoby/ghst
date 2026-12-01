@@ -100,21 +100,33 @@ def probe(config: GhstConfig) -> dict[str, Any]:
 
 
 def try_ghost_text(config: GhstConfig) -> tuple[str, float, str]:
-    """One real ghost-text request. Returns (suggestion, milliseconds, error)."""
-    from ghst.prompts import autocomplete_system, autocomplete_user
+    """One real ghost-text request. Returns (suggestion, milliseconds, error).
 
-    messages = [
-        {"role": "system", "content": autocomplete_system()},
-        {"role": "user", "content": autocomplete_user(
-            buffer="git pu", cwd=os.getcwd(), history=["git status", "git commit -m 'wip'"],
-        )},
-    ]
+    Built like the daemon's: base coder models get a fill-in-the-middle prompt.
+    """
+    from ghst.daemon import _strip_echo
+    from ghst.prompts import autocomplete_fim, autocomplete_system, autocomplete_user
+
+    buffer, history = "git pu", ["git status", "git commit -m 'wip'"]
+    messages: list[dict[str, Any]] = []
+    fim_prompt = ""
+    if resolve_autocomplete_mode(config) == "fim":
+        fim_prompt = autocomplete_fim(buffer=buffer, cwd=os.getcwd(), history=history)
+    else:
+        messages = [
+            {"role": "system", "content": autocomplete_system()},
+            {"role": "user", "content": autocomplete_user(
+                buffer=buffer, cwd=os.getcwd(), history=history,
+            )},
+        ]
 
     async def complete(client: Any) -> tuple[str, float, str]:
         start = time.monotonic()
         text = await client.complete(
-            messages, model=config.provider.effective_autocomplete_model, single_line=True,
+            messages, model=config.provider.effective_autocomplete_model,
+            single_line=True, fim_prompt=fim_prompt,
         )
+        text = _strip_echo(buffer, text).split("\n")[0].rstrip()
         return text, (time.monotonic() - start) * 1000, client.last_error
 
     return _with_client(config, complete)

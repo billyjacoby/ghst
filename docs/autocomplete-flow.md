@@ -293,19 +293,27 @@ The terminal session is a sequential stream — the most relevant context is alw
 
 ## What happens under the hood (regular autocomplete)
 
-### Ghost text rendering: direct terminal escape codes
+### Ghost text rendering: POSTDISPLAY + region_highlight
 
-Ghost text is drawn by writing ANSI escape codes directly to `/dev/tty`, bypassing ZLE's
-rendering pipeline entirely. This is the only approach that works reliably on zsh 5.9 (macOS):
+Ghost text is `$POSTDISPLAY`, text zle shows after the buffer without letting it be
+edited, dimmed with a `region_highlight` entry (the same approach as
+zsh-autosuggestions). Because zle draws it, a suggestion that wraps onto a second row,
+or scrolls the window at the bottom of the screen, is redrawn and erased correctly.
 
-- **POSTDISPLAY**: Does NOT interpret ANSI escape sequences — `\e[90m` renders as raw text.
-  The `region_highlight` `P` prefix with `fg=242` was invisible (possibly terminal-dependent).
-- **BUFFER modification from `zle -F` callbacks**: `$BUFFER` reads as empty inside async
-  fd-watcher callbacks on zsh 5.9 macOS. This is a fundamental limitation that makes any
-  BUFFER-based approach (like zsh-autosuggestions) unworkable from async contexts.
-- **What works**: `echo -n $'\e[90m'$suggestion$'\e[0m\e[${len}D' > /dev/tty` — prints
-  gray text at the cursor, then moves the cursor back. The ghost text is purely visual
-  (not in BUFFER), so accepting it means appending `$__GHST_SUGGESTION` to `$BUFFER`.
+- **Offsets**: highlight offsets count from the start of `$BUFFER`, so the entry is
+  `"${#BUFFER} $(( ${#BUFFER} + ${#POSTDISPLAY} )) fg=243 memo=ghst"`. The `P` prefix
+  does not mean "relative to POSTDISPLAY" (it counts from the start of PREDISPLAY), which
+  is why an earlier attempt with `P0` dimmed the wrong text. `memo=ghst` lets ghst remove
+  only its own entry.
+- **Async**: the response handler is registered with `zle -F -w`, so it runs as a widget
+  that can see `$BUFFER` and set `$POSTDISPLAY`; it calls `zle -R` after drawing.
+- **History**: ghst used to write the ghost text to `/dev/tty` with the cursor saved and
+  restored around it. That left the second row behind when a suggestion wrapped and put
+  the cursor on the wrong row when the wrap scrolled the window.
+- **Ctrl+C** is a signal, not a key, and `zle-line-finish` doesn't run for it, so a
+  `TRAPINT` (installed only when the user has none) runs the `__ghst_interrupt` widget to
+  clear the suggestion before the line is left in the scrollback. zle's special
+  parameters are read-only in the trap itself; they are writable in a widget it calls.
 
 ### IPC: native zsh sockets via `zsh/net/socket`
 
@@ -340,7 +348,7 @@ Keystroke ('a')
   ▼
 __ghst_self_insert (ZLE widget, bound to all printable chars via range binding)
   ├── __ghst_clear_suggestion()
-  │   ├── echo -n '\e[0K' > /dev/tty  (erase ghost text from terminal)
+  │   ├── POSTDISPLAY="" + drop the memo=ghst highlight  (erase ghost text)
   │   └── __GHST_SUGGESTION=""
   ├── zle .self-insert (normal character insertion into BUFFER)
   └── __ghst_schedule_complete()
@@ -407,8 +415,8 @@ __ghst_self_insert (ZLE widget, bound to all printable chars via range binding)
         │
         ▼
   __ghst_draw_ghost()
-  └── echo -n $'\e[90m'"$suggestion"$'\e[0m\e['"${#suggestion}"'D' > /dev/tty
-      (gray text at cursor → move cursor back → ghost visible, cursor unmoved)
+  └── POSTDISPLAY="$suggestion" + region_highlight "${#BUFFER} … fg=243 memo=ghst"
+      (zle draws it after the cursor; the cursor doesn't move)
         │
         ▼
   User sees: $ git sta‹tus --short›
@@ -419,7 +427,7 @@ __ghst_self_insert (ZLE widget, bound to all printable chars via range binding)
   │                     run of spaces, redraw the rest as ghost
   ├── Shift+→         → __ghst_accept_suggestion: BUFFER+=$SUGGESTION, CURSOR=end
   ├── Cmd+→ End ^E     → __ghst_accept_or_end: accept the suggestion, else end-of-line
-  ├── Tab              → clear ghost text, run the widget Tab had before ghst (accepts instead with tab_behavior = "accept")
+  ├── Tab              → clear ghost text, run the widget Tab had before ghst; no matches → accept the suggestion (always accepts with tab_behavior = "accept")
   ├── Enter            → __ghst_line_finish: clear ghost, cancel debounce, accept-line
   ├── Backspace        → clear ghost, delete char, reschedule if len >= min_chars
   └── Any printable    → clear ghost, insert char, restart debounce cycle
@@ -541,7 +549,7 @@ Keystroke → Adaptive debounce (100ms or 50ms)
     → Min chars check → zsocket connect (<1ms) → JSON send
     → Daemon cache check (<1ms)
     → LLM API call (200-500ms cloud, prompt cache hit: 100-250ms)
-    → Response via zle -F fd watcher → ghost text render to /dev/tty (<1ms)
+    → Response via zle -F fd watcher → ghost text set as POSTDISPLAY, zle -R (<1ms)
 
 Total perceived latency: debounce + model inference time
 Target: ghost text appears within 300-600ms of pause
@@ -572,7 +580,7 @@ Best case: ghost text appears WITH the prompt (zero delay)
 | Prompt prefix | Prompt caching (OpenAI auto-cache, Anthropic explicit `cache_control: ephemeral` + beta header) — ~50% TTFT reduction on cache hit |
 | LLM inference | Local base coder model with fill-in-the-middle (recommended: `Qwen2.5-Coder-1.5B-4bit` on oMLX, ~45ms), or a small cloud model; replies stop at the first newline |
 | History first | Best matching past command (atuin or zsh) is sent at once as a `partial` reply, before the model answers. The model's answer then replaces it only if it extends that command; a different guess is dropped |
-| Response → display | `zle -F` fd watcher, no polling; direct `/dev/tty` write |
+| Response → display | `zle -F -w` fd watcher, no polling; POSTDISPLAY + `zle -R` |
 | Repeat requests | Response cache on `(buffer, cwd)`, ~60s TTL |
 | User types more | Prefix reuse — trim existing suggestion client-side, no new API call |
 | Post-processing | `_strip_code_fences()` regex, `_ensure_leading_space()`, multiline rejection |
@@ -591,10 +599,10 @@ Three parameters significantly affect the quality and verbosity of autocomplete 
 
 | Decision | Choice | Why |
 |---|---|---|
-| Ghost text style | Dimmed/grey via ANSI escape codes (`\e[90m`) written directly to `/dev/tty` | Only approach that works on zsh 5.9 macOS — POSTDISPLAY doesn't interpret ANSI, BUFFER is empty in `zle -F` callbacks |
+| Ghost text style | Dimmed/grey `POSTDISPLAY` via `region_highlight` (`ghost_color`, default 243) | zle owns the drawing, so wrapped suggestions and scrolling stay correct |
 | IPC mechanism | `zsh/net/socket` (`zsocket`) — native zsh Unix socket | No subprocess per keystroke; fd integrates directly with `zle -F` async watchers |
 | Accept full suggestion | Cmd+→, End, Ctrl+E (or Shift+→) | "Go to end of line" has nowhere to go while ghost text shows, so it takes the suggestion, as in fish and zsh-autosuggestions |
-| Tab | zsh completion (`tab_behavior = "complete"`, default) | People expect Tab to complete; `tab_behavior = "accept"` makes it accept the suggestion instead |
+| Tab | zsh completion (`tab_behavior = "complete"`, default); accepts the suggestion when completion finds nothing | People expect Tab to complete, and a Tab that completes nothing is free to take the suggestion; `tab_behavior = "accept"` makes it always accept |
 | Accept word-by-word | → (right arrow) | One word, or one path segment up to a `/`, per press; lets the user take part of a suggestion |
 | Dismiss | Any non-accept key clears ghost text | Typing clears ghost text and starts a new cycle; no explicit Esc binding needed |
 | Debounce | `exec {fd}< <(sleep $delay && echo fire)` + `zle -F` | Process substitution timer avoids `sched` limitations; fd integrates with ZLE event loop |
